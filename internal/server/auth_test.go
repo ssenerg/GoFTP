@@ -381,7 +381,7 @@ func TestExpiredSession(t *testing.T) {
 	}
 	token := strings.Repeat("e", 43)
 	sum := sha256.Sum256([]byte(token))
-	if err := ta.store.CreateSession(context.Background(), sum[:], u, time.Now().Add(-time.Second)); err != nil {
+	if err := ta.store.CreateSession(context.Background(), sum[:], u, time.Now().Add(-time.Second), auth.Client{}); err != nil {
 		t.Fatal(err)
 	}
 	resp, _ := f.do(t, "GET", "/", "Authorization", "Bearer "+token)

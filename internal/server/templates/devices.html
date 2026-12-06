@@ -1,0 +1,59 @@
+{{define "devices"}}{{template "head" .}}
+<body>
+{{template "topbar" .}}
+<main class="container narrow">
+  <div class="head">
+    <div>
+      <h1>Signed-in devices</h1>
+      <p class="summary">Where you are signed in, and from where each was last used. Sign out a device you do not know, then change your password.</p>
+    </div>
+    {{if gt (len .Devices) 1}}
+    <div class="tools">
+      <details class="confirm">
+        <summary class="btn">Sign out all others</summary>
+        <form method="post" action="/.auth/devices" class="popover">
+          <input type="hidden" name="action" value="end-others">
+          <p>Sign out everywhere but on this device?</p>
+          <div class="popover-actions"><button type="submit" class="btn danger small">Sign out</button></div>
+        </form>
+      </details>
+    </div>
+    {{end}}
+  </div>
+
+  {{with .Notice}}<div class="alert success banner" role="status"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span>{{.}}</span></div>{{end}}
+  {{with .Error}}<div class="alert error banner" role="alert"><svg class="i" aria-hidden="true"><use href="#i-alert"/></svg><span>{{.}}</span></div>{{end}}
+
+  <div class="card">
+    <table class="files list-table">
+      <thead><tr><th>Device</th><th>Address</th><th>Last used</th><th class="act"><span class="vh">Sign out</span></th></tr></thead>
+      <tbody>
+        {{range .Devices}}
+        <tr>
+          <td class="name"><span class="app-cell" title="{{.Agent}}"><svg class="i" aria-hidden="true"><use href="#i-devices"/></svg><span>{{.Name}}</span>{{if .Current}}<span class="badge">This device</span>{{end}}</span></td>
+          <td><span class="cell-label">Address </span>{{with .IP}}{{.}}{{else}}<span class="faint">unknown</span>{{end}}</td>
+          <td><span class="cell-label">Last used </span><time datetime="{{.LastSeenISO}}" title="Signed in {{.Created}}">{{.LastSeen}}</time></td>
+          <td class="act">
+            {{if not .Current}}
+            <details class="confirm">
+              <summary class="icon-btn" aria-label="Sign out {{.Name}}" title="Sign out"><svg class="i" aria-hidden="true"><use href="#i-logout"/></svg></summary>
+              <form method="post" action="/.auth/devices" class="popover">
+                <input type="hidden" name="action" value="end"><input type="hidden" name="id" value="{{.ID}}">
+                <p>Sign out <strong>{{.Name}}</strong>{{with .IP}} at {{.}}{{end}}?</p>
+                <div class="popover-actions"><button type="submit" class="btn danger small">Sign out</button></div>
+              </form>
+            </details>
+            {{end}}
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+  </div>
+</main>
+{{template "footer" .}}
+{{template "icons"}}
+{{script}}
+</body>
+</html>
+{{end}}
