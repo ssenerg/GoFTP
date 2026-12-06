@@ -24,13 +24,15 @@
     </div>
   </div>
   {{with .Next}}{{with .Src}}<link rel="prefetch" href="{{.}}" as="image">{{end}}{{end}}
-  <div class="card stage{{if eq .Kind "pdf"}} stage-pdf{{end}}" id="stage" data-folder="{{.Folder}}" data-kind="{{.Kind}}">
+  <div class="card stage{{if eq .Kind "pdf"}} stage-pdf{{else if eq .Kind "text"}} stage-text{{end}}" id="stage" data-folder="{{.Folder}}" data-kind="{{.Kind}}">
     {{if eq .Kind "image"}}<img src="{{.Src}}" alt="{{.Name}}">
     {{else if eq .Kind "video"}}<video src="{{.Src}}" controls preload="metadata"></video>
     {{else if eq .Kind "audio"}}<audio src="{{.Src}}" controls preload="metadata"></audio>
     {{else if eq .Kind "pdf"}}<iframe src="{{.Src}}" title="{{.Name}}"></iframe>
+    {{else if eq .Kind "text"}}<pre class="text-view" tabindex="0">{{.Text}}</pre>
     {{else}}<div class="empty"><svg class="i" aria-hidden="true"><use href="#i-file"/></svg><p>This file cannot be shown in the browser.</p><p>Download it to open it.</p></div>{{end}}
   </div>
+  {{if .TextCut}}<p class="stage-note">Showing the first 256 KiB. Download it for the rest.</p>{{end}}
   {{if eq .Kind "pdf"}}<p class="stage-note">Not showing? <a href="{{.Src}}" target="_blank" rel="noopener">Open the PDF on its own</a>.</p>{{end}}
 </main>
 {{template "footer" .}}

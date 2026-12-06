@@ -447,7 +447,7 @@ func previewFolder(t *testing.T, f *fixture) []string {
 	for name, content := range map[string]string{
 		"a.jpg": jpg, "b.jpg": jpg, "c.png": string(testPNG(t, 2, 2, false)), "d.mp4": testMP4, "e.mp3": testMP3,
 		"f.pdf": testPDF, "g-fake.jpg": testHTML, "h #1.jpg": jpg,
-		"notes.txt": "n", ".hidden.jpg": jpg, "sub/x.jpg": jpg,
+		"data.bin": "\x00\x01", ".hidden.jpg": jpg, "sub/x.jpg": jpg,
 	} {
 		f.write(t, "pics/"+name, content)
 	}
@@ -482,9 +482,9 @@ func TestViewer(t *testing.T) {
 		"/pics/d.mp4":        {`<video src="/pics/d.mp4?inline" controls`},
 		"/pics/e.mp3":        {`<audio src="/pics/e.mp3?inline" controls`},
 		"/pics/f.pdf":        {`<iframe src="/pics/f.pdf?inline" title="f.pdf">`, "Open the PDF on its own"},
-		"/pics/g-fake.jpg":   {"cannot be shown in the browser", "7 of 8", `id="next" href="/pics/h%20%231.jpg?view"`},
+		"/pics/g-fake.jpg":   {`<pre class="text-view" tabindex="0">&lt;!DOCTYPE html&gt;`, "7 of 8", `id="next" href="/pics/h%20%231.jpg?view"`},
 		"/pics/h%20%231.jpg": {"<h1>h #1.jpg</h1>", `<img src="/pics/h%20%231.jpg?inline"`, "8 of 8", `id="prev" href="/pics/g-fake.jpg?view"`},
-		"/pics/notes.txt":    {"cannot be shown in the browser", `href="/pics/notes.txt" download`},
+		"/pics/data.bin":     {"cannot be shown in the browser", `href="/pics/data.bin" download`},
 		"/top.jpg":           {`<img src="/top.jpg?inline"`, `data-folder="/"`, "1 of 1"},
 		"/pics/sub/x.jpg":    {`<a href="/pics/sub/">sub</a>`, "1 of 1"},
 	} {
@@ -499,8 +499,8 @@ func TestViewer(t *testing.T) {
 	for p, unwanted := range map[string][]string{
 		"/pics/a.jpg":        {`id="prev"`},
 		"/pics/h%20%231.jpg": {`id="next"`},
-		"/pics/g-fake.jpg":   {"<img", "alert(1)"},
-		"/pics/notes.txt":    {`id="prev"`, `id="next"`, "<iframe"},
+		"/pics/g-fake.jpg":   {"<img", "<script>alert"},
+		"/pics/data.bin":     {`id="prev"`, `id="next"`, "<iframe", "<pre"},
 		"/top.jpg":           {`id="prev"`, `id="next"`},
 	} {
 		_, body := view(f, p)
@@ -511,16 +511,16 @@ func TestViewer(t *testing.T) {
 		}
 	}
 
-	if _, body := view(f, "/pics/notes.txt"); position.MatchString(body) {
-		t.Error("notes.txt has a position among the files shown")
+	if _, body := view(f, "/pics/data.bin"); position.MatchString(body) {
+		t.Error("data.bin has a position among the files shown")
 	}
 
 	// Listings lead to it, with thumbnails of the images Go decodes.
 	_, body = f.do(t, "GET", "/pics/", "Accept", "text/html")
 	for want, shown := range map[string]bool{
-		`href="/pics/a.jpg?view"`: true, `href="/pics/d.mp4?view"`: true, `href="/pics/notes.txt"`: true, `href="/pics/notes.txt?view"`: false,
+		`href="/pics/a.jpg?view"`: true, `href="/pics/d.mp4?view"`: true, `href="/pics/data.bin"`: true, `href="/pics/data.bin?view"`: false,
 		`<img class="thumb" src="/pics/a.jpg?thumb"`: true, `src="/pics/c.png?thumb"`: true, `src="/pics/d.mp4?thumb"`: false,
-		`src="/pics/f.pdf?thumb"`: false, `src="/pics/notes.txt?thumb"`: false,
+		`src="/pics/f.pdf?thumb"`: false, `src="/pics/data.bin?thumb"`: false,
 	} {
 		if strings.Contains(body, want) != shown {
 			t.Errorf("listing: %s shown = %v", want, !shown)
@@ -556,6 +556,56 @@ func TestViewer(t *testing.T) {
 		if resp, _ := f.as("").do(t, "GET", "/pics/a.jpg?"+q); resp.StatusCode != http.StatusUnauthorized {
 			t.Errorf("anonymous ?%s: %d", q, resp.StatusCode)
 		}
+	}
+}
+
+func TestTextOf(t *testing.T) {
+	long := strings.Repeat("a", maxTextPreview-1) + "é and more"
+	for _, c := range []struct {
+		in       string
+		text     string
+		more, ok bool
+	}{
+		{"hello\tworld\n", "hello\tworld\n", false, true},
+		{"", "", false, true},
+		{"a\x00b", "", false, false},
+		{"\xff\xfe", "", false, false},
+		{long, long[:maxTextPreview-1], true, true}, // é is cut in two
+	} {
+		text, more, ok := textOf(strings.NewReader(c.in), int64(len(c.in)))
+		if text != c.text || more != c.more || ok != c.ok {
+			t.Errorf("textOf(%.20q) = %.20q, %v, %v", c.in, text, more, ok)
+		}
+	}
+}
+
+func TestTextPreview(t *testing.T) {
+	f := newFixture(t)
+	f.write(t, "code/a.md", "# <b>Title</b>\n")
+	f.write(t, "code/b.go", strings.Repeat("x", maxTextPreview+10))
+	f.write(t, "code/c.txt", "\x00binary")
+	view := func(p string) string {
+		t.Helper()
+		resp, body := f.do(t, "GET", p+"?view", "Accept", "text/html")
+		expectStatus(t, resp, http.StatusOK)
+		return body
+	}
+	if body := view("/code/a.md"); !strings.Contains(body, `<pre class="text-view" tabindex="0"># &lt;b&gt;Title&lt;/b&gt;`) ||
+		strings.Contains(body, "<b>Title") || strings.Contains(body, "256 KiB") || !strings.Contains(body, `id="next" href="/code/b.go?view"`) {
+		t.Errorf("a.md: %s", body)
+	}
+	if body := view("/code/b.go"); !strings.Contains(body, "Showing the first 256 KiB") || strings.Contains(body, strings.Repeat("x", maxTextPreview+1)) {
+		t.Error("b.go is not cut")
+	}
+	if body := view("/code/c.txt"); !strings.Contains(body, "cannot be shown in the browser") || strings.Contains(body, "<pre") {
+		t.Errorf("c.txt: %s", body)
+	}
+	// Text is shown in its page only, never as a file of its own.
+	if resp, _ := f.do(t, "GET", "/code/a.md?inline"); resp.StatusCode != http.StatusUnsupportedMediaType {
+		t.Errorf("?inline of a.md: %d", resp.StatusCode)
+	}
+	if _, body := f.do(t, "GET", "/code/", "Accept", "text/html"); !strings.Contains(body, `href="/code/a.md?view"`) {
+		t.Errorf("listing: %s", body)
 	}
 }
 
@@ -724,7 +774,7 @@ func TestSharePreviews(t *testing.T) {
 		t.Errorf("?view of a file link: %d %s", resp.StatusCode, resp.Header.Get("Location"))
 	}
 	notes := sharePrefix + createShare(t, f, "admin", "/notes.txt", "1h", "")
-	if _, body := visitor.do(t, "GET", notes+"/", "Accept", "text/html"); strings.Contains(body, `class="share-preview`) || !strings.Contains(body, `<main class="container narrow">`) {
+	if _, body := visitor.do(t, "GET", notes+"/", "Accept", "text/html"); !strings.Contains(body, `<pre class="text-view share-text" tabindex="0">n</pre>`) || !strings.Contains(body, `<main class="container">`) {
 		t.Errorf("text link: %s", body)
 	}
 	fake := sharePrefix + createShare(t, f, "admin", "/pics/g-fake.jpg", "1h", "")

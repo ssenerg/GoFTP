@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/gofiber/fiber/v3"
 )
@@ -17,7 +18,8 @@ import (
 // Previews show images, audio, video and PDFs in the browser. Files are
 // otherwise always downloaded, so that nothing uploaded runs as part of this
 // site. Only types that a file's own bytes prove it to have are shown, never
-// its name: no SVG, HTML or anything else that could hold a script.
+// its name: no SVG, HTML or anything else that could hold a script. Text,
+// source code included, is shown as such in the viewer's page, escaped.
 
 // Files shown in the browser may be framed by this site only. PDFs, which
 // can hold scripts and forms, are sandboxed like downloads. Images, audio
@@ -34,10 +36,17 @@ var previewExts = map[string]string{
 	".mp4": "video", ".m4v": "video", ".webm": "video", ".mov": "video", ".ogv": "video",
 	".mp3": "audio", ".m4a": "audio", ".aac": "audio", ".wav": "audio", ".flac": "audio", ".ogg": "audio", ".oga": "audio", ".opus": "audio",
 	".pdf": "pdf",
+	".txt": "text", ".text": "text", ".md": "text", ".markdown": "text", ".rst": "text", ".log": "text", ".csv": "text", ".tsv": "text",
+	".json": "text", ".yaml": "text", ".yml": "text", ".toml": "text", ".ini": "text", ".conf": "text", ".cfg": "text", ".env": "text",
+	".xml": "text", ".html": "text", ".htm": "text", ".css": "text", ".scss": "text", ".svg": "text", ".srt": "text", ".vtt": "text",
+	".js": "text", ".mjs": "text", ".ts": "text", ".tsx": "text", ".jsx": "text", ".vue": "text", ".go": "text", ".mod": "text",
+	".py": "text", ".rb": "text", ".rs": "text", ".java": "text", ".kt": "text", ".swift": "text", ".c": "text", ".h": "text",
+	".cc": "text", ".cpp": "text", ".hpp": "text", ".cs": "text", ".php": "text", ".lua": "text", ".pl": "text", ".r": "text",
+	".sh": "text", ".bash": "text", ".zsh": "text", ".ps1": "text", ".bat": "text", ".sql": "text", ".tex": "text", ".diff": "text", ".patch": "text",
 }
 
 // previewKind says how a file named name would be shown, judging by its
-// name: image, video, audio or pdf; "" for none.
+// name: image, video, audio, pdf or text; "" for none.
 func previewKind(name string) string {
 	return previewExts[strings.ToLower(path.Ext(name))]
 }
@@ -98,6 +107,47 @@ func inlineType(f io.ReaderAt, name string) (ctype, kind string) {
 	return "", ""
 }
 
+// maxTextPreview bounds how much of a text file is shown.
+const maxTextPreview = 256 << 10
+
+// textOf returns the start of f, of size bytes, if it is UTF-8 text, and
+// whether there is more of it.
+func textOf(f io.ReaderAt, size int64) (text string, more, ok bool) {
+	b := make([]byte, min(max(size, 0), maxTextPreview))
+	n, err := f.ReadAt(b, 0)
+	if err != nil && err != io.EOF {
+		return "", false, false
+	}
+	b, more = b[:n], size > int64(n)
+	if more {
+		// Drop a character the limit cut in two.
+		for i := len(b) - 1; i >= 0 && i >= len(b)-utf8.UTFMax; i-- {
+			if utf8.RuneStart(b[i]) {
+				if !utf8.FullRune(b[i:]) {
+					b = b[:i]
+				}
+				break
+			}
+		}
+	}
+	if bytes.IndexByte(b, 0) >= 0 || !utf8.Valid(b) {
+		return "", false, false
+	}
+	return string(b), more, true
+}
+
+// shownAs says how the file f, of size bytes and named name, is shown in a
+// page: its kind, or "" if it cannot be, and for text the start of it.
+func shownAs(f io.ReaderAt, size int64, name string) (kind, text string, cut bool) {
+	if _, kind := inlineType(f, name); kind != "" {
+		return kind, "", false
+	}
+	if t, more, ok := textOf(f, size); ok {
+		return "text", t, more
+	}
+	return "", "", false
+}
+
 // fileAt places a file in URLs and pages: on the site, or under a share
 // link.
 type fileAt struct {
@@ -144,8 +194,10 @@ type viewerPage struct {
 	Home       string
 	Crumbs     []crumb
 	Name       string
-	Kind       string // image, video, audio or pdf; "" when it cannot be shown
+	Kind       string // image, video, audio, pdf or text; "" when it cannot be shown
 	Src        string // the file, shown inline
+	Text       string // the start of a text file
+	TextCut    bool   // set when Text is not all of it
 	Download   string
 	Folder     string
 	Size       string
@@ -164,7 +216,7 @@ type viewerLink struct{ Name, Href, Src string }
 // the order the folder was listed in (?sort and ?order).
 func (s *Server) serveViewer(c fiber.Ctx, f *os.File, info fs.FileInfo, urlPath string, at fileAt) error {
 	name := path.Base(urlPath)
-	ctype, kind := inlineType(f, name)
+	kind, text, cut := shownAs(f, info.Size(), name)
 	_ = f.Close()
 	dirRel := path.Dir(at.rel)
 	href := escapePath(at.base + at.rel)
@@ -172,10 +224,7 @@ func (s *Server) serveViewer(c fiber.Ctx, f *os.File, info fs.FileInfo, urlPath 
 	v := viewerPage{
 		page: at.page(name), Home: at.base + "/", Crumbs: crumbs(at.base, dirRel), Name: name, Src: href + "?inline",
 		Download: href, Folder: escapePath(at.base + object(dirRel, true)), Size: formatSize(info.Size()),
-		ModTime: shownTime(mod), ModISO: isoTime(mod),
-	}
-	if ctype != "" {
-		v.Kind = kind
+		ModTime: shownTime(mod), ModISO: isoTime(mod), Kind: kind, Text: text, TextCut: cut,
 	}
 	col, desc := sortOrder(c)
 	if q := sortQuery(col, desc); q != "" {

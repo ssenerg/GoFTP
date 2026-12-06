@@ -65,8 +65,10 @@ type shareFile struct {
 	Name, Kind, Size string
 	ModTime, ModISO  string
 	Href             string
-	Preview          string // how it is shown: image, video, audio or pdf; "" if not
+	Preview          string // how it is shown: image, video, audio, pdf or text; "" if not
 	Src              string // where it is shown from
+	Text             string // the start of a text file
+	TextCut          bool   // set when Text is not all of it
 }
 
 type sharePage struct {
@@ -127,13 +129,13 @@ func (s *Server) shared(c fiber.Ctx) error {
 			}
 			return s.serveFileAs(c, f, info, sh.Path, realPath, fileAt{base: view.base, rel: rel, allow: allow, use: s.linkUse(c, sh)})
 		case "/":
-			_, preview := inlineType(f, name)
+			preview, text, cut := shownAs(f, info.Size(), name)
 			_ = f.Close()
 			href := escapePath(view.base + "/" + name)
 			return s.render(c, fiber.StatusOK, "share", sharePage{page: s.sharePage(c, view, name), File: &shareFile{
 				Name: name, Kind: kindOf(name), Size: formatSize(info.Size()),
 				ModTime: shownTime(info.ModTime()), ModISO: isoTime(info.ModTime()),
-				Href: href, Preview: preview, Src: href + "?inline",
+				Href: href, Preview: preview, Src: href + "?inline", Text: text, TextCut: cut,
 			}})
 		}
 		_ = f.Close()

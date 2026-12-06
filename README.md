@@ -11,8 +11,9 @@ Postgres whose access is decided by [Casbin](https://casbin.org) policies.
   `If-Modified-Since` are supported, so downloads can be resumed.
 - Uploads never expose partial files (see [Uploads](#uploads)), and resume
   after a lost connection.
-- Images, video, audio and PDFs can be viewed in the browser, and listings
-  show thumbnails of images (see [Previews](#previews)).
+- Images, video, audio, PDFs and text files (source code too) can be
+  viewed in the browser, and listings show thumbnails of images (see
+  [Previews](#previews)).
 - Deleted files and folders wait in a trash for 30 days (see
   [Deleting, moving and copying](#deleting-moving-and-copying)); entries
   can be moved, copied, and picked to act on several at once.
@@ -358,7 +359,8 @@ compression: most large files do not compress anyway.
 
 ## Previews
 
-Clicking an image, a video, an audio file or a PDF opens it in a viewer,
+Clicking an image, a video, an audio file, a PDF or a text file (notes,
+logs, Markdown, JSON, source code) opens it in a viewer,
 with Download next to it and the previous and next ones of its folder a
 click, an arrow key or (for pictures, on touch screens) a swipe away, in
 the order the folder was sorted in; Escape goes back to the folder, and
@@ -377,8 +379,9 @@ thumbnail of at most 256×256 pixels).
 
 Files are shown only if their content, whatever their name, is an image,
 audio, video or PDF: never SVG, HTML or anything else that can hold a
-script. PDFs, which can hold scripts and forms, are shown sandboxed like
-downloads (see [Security notes](#security-notes)), and only goftp's own
+script. Text (UTF-8, its first 256 KiB) is shown as plain text in the
+viewer's page, escaped, so HTML or Markdown shows as its source. PDFs,
+which can hold scripts and forms, are shown sandboxed like downloads (see [Security notes](#security-notes)), and only goftp's own
 pages may frame what is shown. Everything else is always downloaded.
 
 Thumbnails are made of images up to 100 MB that take at most 256 MB of
