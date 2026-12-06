@@ -534,6 +534,50 @@ func (s *PgStore) VAPIDKeys(ctx context.Context, public, private string) (string
 	return public, private, err
 }
 
+func (s *PgStore) AddFavorite(ctx context.Context, f *Favorite) error {
+	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		// Serialized per user by the lock on their row, so the count holds.
+		var n int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM favorites WHERE user_id = (SELECT id FROM users WHERE id = $1 FOR UPDATE)`,
+			f.UserID).Scan(&n); err != nil {
+			return err
+		}
+		err := tx.QueryRow(ctx, `INSERT INTO favorites (user_id, path, is_dir) VALUES ($1, $2, $3)
+			ON CONFLICT DO NOTHING RETURNING created_at`, f.UserID, f.Path, f.IsDir).Scan(&f.CreatedAt)
+		switch {
+		case errors.Is(err, pgx.ErrNoRows):
+			return nil // starred already
+		case err == nil && n >= MaxFavorites:
+			return ErrTooMany // and rolled back
+		}
+		return err
+	})
+}
+
+func (s *PgStore) Favorites(ctx context.Context, userID int64) ([]Favorite, error) {
+	rows, err := s.db.Query(ctx, `SELECT user_id, path, is_dir, created_at FROM favorites
+		WHERE $1::bigint = 0 OR user_id = $1 ORDER BY created_at DESC, path`, userID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[Favorite])
+}
+
+func (s *PgStore) DeleteFavorite(ctx context.Context, userID int64, p string) error {
+	_, err := s.db.Exec(ctx, "DELETE FROM favorites WHERE user_id = $1 AND path = $2", userID, p)
+	return err
+}
+
+func (s *PgStore) MoveFavorite(ctx context.Context, userID int64, from, to string) error {
+	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, "DELETE FROM favorites WHERE user_id = $1 AND path = $2 AND path <> $3", userID, to, from); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, "UPDATE favorites SET path = $3 WHERE user_id = $1 AND path = $2", userID, from, to)
+		return err
+	})
+}
+
 func (s *PgStore) DeleteExpiredSessions(ctx context.Context) error {
 	_, err := s.db.Exec(ctx, "DELETE FROM sessions WHERE expires_at <= now()")
 	return err

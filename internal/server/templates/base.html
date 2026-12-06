@@ -555,6 +555,8 @@
   .confirm > summary::-webkit-details-marker { display: none; }
   .confirm[open] > summary { background: var(--hover); color: var(--text); }
   .confirm .popover { white-space: normal; text-align: left; font-size: 13.5px; }
+  .fav-mark { width: 14px; height: 14px; flex: none; color: #e3a008; fill: currentColor; }
+  .fav-form .btn { width: 100%; justify-content: flex-start; }
   .push-toggle { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: -4px 0 12px; font-size: 13.5px; color: var(--muted); }
   .push-error { flex-basis: 100%; color: var(--danger); }
   .onetime { flex-wrap: wrap; }
@@ -775,11 +777,12 @@
 <header class="topbar">
   <div class="topbar-start">
     <a class="brand" href="{{with .Share}}{{.Root}}{{else}}/{{end}}" aria-label="goftp"><svg class="logo" aria-hidden="true"><use href="#i-logo"/></svg><span class="brand-name">goftp</span></a>
-    {{if and .User (or .Shares .Trash .MyFiles) (not .Shared)}}
+    {{if and .User (not .Shared)}}
     <nav class="sections" aria-label="Sections">
       <a href="/"{{if eq .Section "files"}} aria-current="true"{{end}}><svg class="i" aria-hidden="true"><use href="#i-folder"/></svg>Files</a>
       {{with .MyFiles}}<a href="{{.}}"{{if eq $.Section "home"}} aria-current="true"{{end}}><svg class="i" aria-hidden="true"><use href="#i-home"/></svg>My files</a>{{end}}
       {{if or .Shares .MyFiles}}<a href="/.shares/"{{if eq .Section "shared"}} aria-current="page"{{else if eq .Section "shared-folder"}} aria-current="true"{{end}}><svg class="i" aria-hidden="true"><use href="#i-link"/></svg>Shared</a>{{end}}
+      <a href="/.favorites/"{{if eq .Section "favorites"}} aria-current="page"{{end}}><svg class="i" aria-hidden="true"><use href="#i-star"/></svg>Favorites</a>
       {{if .Trash}}<a href="/.trash/"{{if eq .Section "trash"}} aria-current="page"{{end}}><svg class="i" aria-hidden="true"><use href="#i-trash"/></svg>Trash</a>{{end}}
     </nav>
     {{end}}
@@ -838,6 +841,7 @@
   <symbol id="i-audio" viewBox="0 0 24 24"><path d="M9 18V5.5l11-2V16"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/></symbol>
   <symbol id="i-archive" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M5 9v9.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V9M10 13h4"/></symbol>
   <symbol id="i-code" viewBox="0 0 24 24"><path d="m15.5 17 5-5-5-5m-7 0-5 5 5 5"/></symbol>
+  <symbol id="i-star" viewBox="0 0 24 24"><path d="m12 3.5 2.6 5.3 5.9.9-4.3 4.1 1 5.8-5.2-2.7-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z"/></symbol>
   <symbol id="i-devices" viewBox="0 0 24 24"><rect x="2.5" y="4.5" width="14" height="10" rx="1.5"/><path d="M6 19h7M9.5 14.5V19"/><rect x="15.5" y="9" width="6" height="11" rx="1.2"/></symbol>
   <symbol id="i-passkey" viewBox="0 0 24 24"><circle cx="9" cy="7.5" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 10-5.5"/><circle cx="17" cy="13" r="2.5"/><path d="M17 15.5V21m0-2.5h2"/></symbol>
   <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><path d="M4.5 6h.01M4.5 12h.01M4.5 18h.01" stroke-width="2.6"/></symbol>

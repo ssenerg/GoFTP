@@ -25,6 +25,7 @@ type Store struct {
 	factors  map[int64]*twoFactor         // by user ID
 	passkeys map[int64]*auth.Passkey      // by ID
 	pushes   map[string]*pushSub          // by endpoint
+	favs     []auth.Favorite
 	vapid    [2]string
 }
 
@@ -634,6 +635,59 @@ func (s *Store) DeletePushSubscription(_ context.Context, userID int64, endpoint
 	defer s.mu.Unlock()
 	if p, ok := s.pushes[endpoint]; ok && (userID == 0 || p.UserID == userID) {
 		delete(s.pushes, endpoint)
+	}
+	return nil
+}
+
+func (s *Store) AddFavorite(_ context.Context, f *auth.Favorite) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, g := range s.favs {
+		if g.UserID == f.UserID && g.Path == f.Path {
+			return nil
+		}
+		if g.UserID == f.UserID {
+			n++
+		}
+	}
+	if n >= auth.MaxFavorites {
+		return auth.ErrTooMany
+	}
+	f.CreatedAt = time.Now()
+	s.favs = append(s.favs, *f)
+	return nil
+}
+
+func (s *Store) Favorites(_ context.Context, userID int64) ([]auth.Favorite, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var list []auth.Favorite
+	for _, f := range slices.Backward(s.favs) {
+		if userID == 0 || f.UserID == userID {
+			list = append(list, f)
+		}
+	}
+	return list, nil
+}
+
+func (s *Store) DeleteFavorite(_ context.Context, userID int64, p string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.favs = slices.DeleteFunc(s.favs, func(f auth.Favorite) bool { return f.UserID == userID && f.Path == p })
+	return nil
+}
+
+func (s *Store) MoveFavorite(_ context.Context, userID int64, from, to string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if from != to {
+		s.favs = slices.DeleteFunc(s.favs, func(f auth.Favorite) bool { return f.UserID == userID && f.Path == to })
+	}
+	for i := range s.favs {
+		if s.favs[i].UserID == userID && s.favs[i].Path == from {
+			s.favs[i].Path = to
+		}
 	}
 	return nil
 }

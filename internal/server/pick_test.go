@@ -27,7 +27,7 @@ func TestPick(t *testing.T) {
 			!strings.Contains(body, want) {
 			t.Errorf("%s: no checkboxes, or no %q", role, want)
 		}
-		if strings.Contains(body, `value="delete"`) != (role == "admin") || strings.Contains(body, `value="copy"`) != (role != "user") {
+		if strings.Contains(body, `value="delete"`) != (role == "admin") || strings.Contains(body, `value="copy" class="btn small">Copy`) != (role != "user") {
 			t.Errorf("%s is offered the wrong actions", role)
 		}
 	}

@@ -17,6 +17,8 @@ Postgres whose access is decided by [Casbin](https://casbin.org) policies.
 - Deleted files and folders wait in a trash for 30 days (see
   [Deleting, moving and copying](#deleting-moving-and-copying)); entries
   can be moved, copied, and picked to act on several at once.
+- Files and folders can be starred to find them again (see
+  [Favorites](#favorites)).
 - Names can be searched across folders (see [Search](#search)), and links
   can share files and folders, or take uploads like a drop box (see
   [Share links](#share-links)).
@@ -455,6 +457,15 @@ curl -H "Authorization: Bearer $TOKEN" -H "Accept: application/json" "https://ho
 ```
 
 `folders=1` finds folders only, and without `q` lists the folders in `in`.
+
+## Favorites
+
+Signed-in users star files and folders from their ⋯ menu (**Add to
+favorites**), and find them again under **Favorites** in the top bar
+(`/.favorites/`); starred entries are marked in listings. Favorites follow
+what they lead to when it is moved or renamed, go when it is deleted, and
+show as *gone* when it is no longer there or no longer theirs to open.
+Each user may have up to 200.
 
 ## Share links
 

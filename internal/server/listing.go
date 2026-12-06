@@ -66,7 +66,7 @@ type page struct {
 	Shares    bool   // may share links, or administers them
 	Trash     bool   // may delete, so the trash is of use
 	MyFiles   string // the visitor's home, if they have one
-	Section   string // the top bar's tab for the page: "files", "home", "shared", "shared-folder", "trash" or ""
+	Section   string // the top bar's tab for the page: "files", "home", "shared", "shared-folder", "trash", "favorites" or ""
 	Here      string
 	MinLength int
 	// Shared is set on pages reached through a share link, which show
@@ -175,7 +175,8 @@ type listing struct {
 	// entries elsewhere is of use.
 	Copy      bool
 	DeleteAny bool      // some entry may be deleted
-	Manage    bool      // some entry may be renamed, moved, copied, deleted or shared
+	Manage    bool      // some entry may be renamed, moved, copied, deleted, shared or starred
+	Starring  bool      // the visitor may star entries (see favoritesAction)
 	Selected  *listItem // its forms are shown
 	Usage     *usage    // what the visitor's home holds, in it
 	// ShareHere is set when the visitor may share this folder.
@@ -210,15 +211,16 @@ type itemForms struct {
 	CanRename, CanDelete, CanShare bool
 	CanCopy                        bool
 	TrashKeep                      string
+	Starring, Favorite             bool
 }
 
 // Forms describes the forms for it; nil gives the blank ones the page's
 // script fills in.
 func (l listing) Forms(it *listItem) itemForms {
-	f := itemForms{Action: l.Action, Folder: object(l.Path, true), CanCopy: l.Copy, TrashKeep: l.TrashKeep}
+	f := itemForms{Action: l.Action, Folder: object(l.Path, true), CanCopy: l.Copy, TrashKeep: l.TrashKeep, Starring: l.Starring}
 	if it != nil {
 		f.Name, f.Path, f.IsDir = it.Name, it.Path, it.IsDir
-		f.CanRename, f.CanDelete, f.CanShare = it.CanRename, it.CanDelete, it.CanShare
+		f.CanRename, f.CanDelete, f.CanShare, f.Favorite = it.CanRename, it.CanDelete, it.CanShare, it.Favorite
 	}
 	return f
 }
@@ -246,6 +248,8 @@ type listItem struct {
 	Preview string // how ?view shows it: image, video, audio or pdf; "" if not
 	Thumb   bool   // a thumbnail of it may be shown
 	New     bool   // just created or renamed
+	// Favorite is set when the visitor starred it.
+	Favorite bool
 	// CanDelete, CanRename and CanShare tell the visitor's rights on the
 	// entry.
 	CanDelete, CanRename, CanShare bool
@@ -433,7 +437,23 @@ func (s *Server) serveDir(c fiber.Ctx, dir *os.File, urlPath, realPath string, w
 		data.DeleteAny = data.DeleteAny || item.CanDelete
 	}
 	data.Copy = len(data.Items) > 0 && s.auth.MayWrite(visitorName(c))
-	data.Manage = data.Manage || data.Copy
+	if u := userOf(c); u != nil && len(data.Items) > 0 {
+		ctx, cancel := dbContext(c)
+		favs, err := s.auth.Favorites(ctx, u)
+		cancel()
+		if err != nil {
+			return err
+		}
+		starred := make(map[string]bool, len(favs))
+		for _, f := range favs {
+			starred[f.Path] = true
+		}
+		for i := range data.Items {
+			data.Items[i].Favorite = starred[data.Items[i].Path]
+		}
+		data.Starring = true
+	}
+	data.Manage = data.Manage || data.Copy || data.Starring
 	if data.ShareHere, err = s.mayAt(c, auth.ActShare, urlPath, realPath, true); err != nil {
 		return err
 	}
@@ -469,7 +489,7 @@ func (s *Server) serveDir(c fiber.Ctx, dir *os.File, urlPath, realPath string, w
 		case restored:
 			it.New, data.Restored = true, it
 		case selected:
-			if it.CanDelete || it.CanShare || data.Copy {
+			if it.CanDelete || it.CanShare || data.Copy || data.Starring {
 				it.Selected, data.Selected = true, it
 			}
 		}
