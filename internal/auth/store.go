@@ -200,6 +200,17 @@ type Store interface {
 	// DeletePushSubscription forgets the subscription of endpoint, if
 	// userID (unless 0) has it.
 	DeletePushSubscription(ctx context.Context, userID int64, endpoint string) error
+	// AddFavorite stores f, unless its user has it already, and sets its
+	// CreatedAt; ErrTooMany if they have MaxFavorites.
+	AddFavorite(ctx context.Context, f *Favorite) error
+	// Favorites lists userID's favorites, everyone's for 0, the newest
+	// first.
+	Favorites(ctx context.Context, userID int64) ([]Favorite, error)
+	// DeleteFavorite deletes userID's favorite of p.
+	DeleteFavorite(ctx context.Context, userID int64, p string) error
+	// MoveFavorite gives userID's favorite of from the path to, in place
+	// of one they have of to.
+	MoveFavorite(ctx context.Context, userID int64, from, to string) error
 	// VAPIDKeys stores public and private as the server's VAPID key pair,
 	// unless one is stored already, and returns the stored pair.
 	VAPIDKeys(ctx context.Context, public, private string) (string, string, error)

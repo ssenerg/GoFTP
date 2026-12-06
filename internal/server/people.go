@@ -160,6 +160,9 @@ func (s *Server) sharesMoved(from, to string, dir bool) {
 	if err := s.auth.MoveShares(ctx, from, to); err != nil {
 		s.log.Error("move links", zap.String("path", from), zap.String("to", to), zap.Error(err))
 	}
+	if err := s.auth.MoveFavorites(ctx, from, to); err != nil {
+		s.log.Error("move favorites", zap.String("path", from), zap.String("to", to), zap.Error(err))
+	}
 	if !dir {
 		return
 	}

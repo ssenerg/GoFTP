@@ -618,6 +618,15 @@
       pop.append(itemForms.content.cloneNode(true));
       for (const form of $$("form", pop)) {
         const kind = form.dataset.kind;
+        if (kind === "favorite") {
+          // Shown, as the template has it, to visitors who are signed in;
+          // it is sent as a plain form, and the page comes back.
+          const on = link.dataset.favorite === "true";
+          form.elements.path.value = link.dataset.path;
+          form.elements.action.value = on ? "remove" : "add";
+          $("span", form).textContent = on ? "Remove from favorites" : "Add to favorites";
+          continue;
+        }
         form.hidden = link.dataset[kind] !== "true";
         if (kind === "share") {
           form.elements.path.value = link.dataset.path;
@@ -691,8 +700,10 @@
         $("form[data-kind=move] input[name=into]", pop).focus();
       } else if (link.dataset.share === "true") {
         $("form[data-kind=share] select", pop).focus();
-      } else {
+      } else if (link.dataset.delete === "true") {
         $("form[data-kind=delete] button", pop).focus();
+      } else {
+        $("form[data-kind=favorite] button", pop).focus();
       }
     };
     document.addEventListener("click", e => {

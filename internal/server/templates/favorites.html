@@ -1,0 +1,51 @@
+{{define "favorites"}}{{template "head" .}}
+<body>
+{{template "topbar" .}}
+<main class="container">
+  <div class="head">
+    <div>
+      <h1>Favorites</h1>
+      <p class="summary">Files and folders you starred, from their ⋯ menu. They follow what they lead to when it is moved or renamed.</p>
+    </div>
+  </div>
+
+  {{with .Error}}<div class="alert error banner" role="alert"><svg class="i" aria-hidden="true"><use href="#i-alert"/></svg><span>{{.}}</span></div>{{end}}
+
+  <div class="card">
+    {{if .Items}}
+    <table class="files list-table">
+      <thead><tr><th>Name</th><th>Starred</th><th class="act"><span class="vh">Remove</span></th></tr></thead>
+      <tbody>
+        {{range .Items}}
+        <tr>
+          <td class="name"><span class="link-cell">
+            {{if .Gone}}<span class="trash-name faint" title="It was deleted, or you may no longer open it"><svg class="i kind k-{{.Kind}}" aria-hidden="true"><use href="#i-{{.Kind}}"/></svg><span>{{.Name}}</span><span class="chip">gone</span></span>
+            {{else}}<a href="{{.Href}}"><svg class="i kind k-{{.Kind}}" aria-hidden="true"><use href="#i-{{.Kind}}"/></svg><span>{{.Name}}</span></a>{{end}}
+            <span class="where">in <a href="{{.FolderHref}}">{{.Folder}}</a></span>
+          </span></td>
+          <td><span class="cell-label">Starred </span><time datetime="{{.StarredISO}}">{{.Starred}}</time></td>
+          <td class="act">
+            <form method="post" action="/.favorites/" class="inline">
+              <input type="hidden" name="action" value="remove"><input type="hidden" name="path" value="{{.Path}}"><input type="hidden" name="back" value="favorites">
+              <button type="submit" class="icon-btn" aria-label="Remove {{.Name}} from favorites" title="Remove from favorites"><svg class="i" aria-hidden="true"><use href="#i-x"/></svg></button>
+            </form>
+          </td>
+        </tr>
+        {{end}}
+      </tbody>
+    </table>
+    {{else}}
+    <div class="empty">
+      <svg class="i" aria-hidden="true"><use href="#i-star"/></svg>
+      <p>You have no favorites.</p>
+      <p>Star a file or folder from its ⋯ menu to find it here.</p>
+    </div>
+    {{end}}
+  </div>
+</main>
+{{template "footer" .}}
+{{template "icons"}}
+{{script}}
+</body>
+</html>
+{{end}}

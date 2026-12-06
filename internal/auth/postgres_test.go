@@ -436,3 +436,58 @@ func TestPgPushSubscriptions(t *testing.T) {
 		t.Errorf("VAPID keys replaced: %s %s %v", pub, priv, err)
 	}
 }
+
+func TestPgFavorites(t *testing.T) {
+	pool, _ := dbtest.Open(t)
+	st := auth.NewPgStore(pool)
+	ctx := context.Background()
+	var ids []int64
+	for _, name := range []string{"dave", "erin"} {
+		id, err := st.CreateUser(ctx, name, "hash")
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, id)
+	}
+	add := func(user int64, p string) error {
+		return st.AddFavorite(ctx, &auth.Favorite{UserID: user, Path: p})
+	}
+	for i := range auth.MaxFavorites {
+		if err := add(ids[0], "/f/"+strconv.Itoa(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := add(ids[0], "/one-too-many"); !errors.Is(err, auth.ErrTooMany) {
+		t.Errorf("past the cap: %v", err)
+	}
+	if err := add(ids[0], "/f/0"); err != nil {
+		t.Errorf("starred again: %v", err)
+	}
+	if err := add(ids[1], "/f/1"); err != nil {
+		t.Fatal(err)
+	}
+	// A move onto another of their favorites keeps one.
+	if err := st.MoveFavorite(ctx, ids[0], "/f/0", "/f/1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.MoveFavorite(ctx, ids[0], "/f/2", "/f/2"); err != nil {
+		t.Fatal(err)
+	}
+	mine, err := st.Favorites(ctx, ids[0])
+	if err != nil || len(mine) != auth.MaxFavorites-1 || slices.ContainsFunc(mine, func(f auth.Favorite) bool { return f.Path == "/f/0" }) ||
+		!slices.ContainsFunc(mine, func(f auth.Favorite) bool { return f.Path == "/f/2" }) {
+		t.Errorf("dave's: %d %v", len(mine), err)
+	}
+	if all, _ := st.Favorites(ctx, 0); len(all) != auth.MaxFavorites {
+		t.Errorf("everyone's: %d", len(all))
+	}
+	if err := st.DeleteFavorite(ctx, ids[1], "/f/1"); err != nil {
+		t.Fatal(err)
+	}
+	if theirs, _ := st.Favorites(ctx, ids[1]); len(theirs) != 0 {
+		t.Errorf("erin's: %v", theirs)
+	}
+	if mine, _ := st.Favorites(ctx, ids[0]); len(mine) != auth.MaxFavorites-1 {
+		t.Error("erin deleted dave's favorite")
+	}
+}
