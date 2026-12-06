@@ -24,6 +24,14 @@ type Store struct {
 	folders  map[int64]*auth.FolderShare  // by ID
 	factors  map[int64]*twoFactor         // by user ID
 	passkeys map[int64]*auth.Passkey      // by ID
+	pushes   map[string]*pushSub          // by endpoint
+	vapid    [2]string
+}
+
+// pushSub is a push subscription, of the session of a token hash.
+type pushSub struct {
+	auth.PushSubscription
+	session string
 }
 
 // twoFactor is what is kept of a user's two-factor sign-in.
@@ -50,7 +58,7 @@ var _ auth.Store = (*Store)(nil)
 func NewStore() *Store {
 	return &Store{users: make(map[int64]*auth.User), sessions: make(map[string]session), shares: make(map[string]*auth.Share),
 		uploads: make(map[string]*upload), apps: make(map[string]*auth.AppPassword), folders: make(map[int64]*auth.FolderShare),
-		factors: make(map[int64]*twoFactor), passkeys: make(map[int64]*auth.Passkey)}
+		factors: make(map[int64]*twoFactor), passkeys: make(map[int64]*auth.Passkey), pushes: make(map[string]*pushSub)}
 }
 
 // NewService returns a service with an empty store and the default policy.
@@ -583,6 +591,60 @@ func (s *Store) DeleteSession(_ context.Context, tokenHash []byte) error {
 	defer s.mu.Unlock()
 	delete(s.sessions, string(tokenHash))
 	return nil
+}
+
+func (s *Store) SavePushSubscription(_ context.Context, tokenHash []byte, sub *auth.PushSubscription) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, ok := s.sessions[string(tokenHash)]
+	if !ok || !time.Now().Before(v.expires) {
+		return auth.ErrNotFound
+	}
+	s.nextID++
+	sub.ID, sub.UserID = s.nextID, v.userID
+	s.pushes[sub.Endpoint] = &pushSub{PushSubscription: *sub, session: string(tokenHash)}
+	var mine []*pushSub
+	for _, p := range s.pushes {
+		if p.UserID == v.userID {
+			mine = append(mine, p)
+		}
+	}
+	slices.SortFunc(mine, func(a, b *pushSub) int { return cmp.Compare(b.ID, a.ID) })
+	for _, p := range mine[min(len(mine), auth.MaxPushSubscriptions):] {
+		delete(s.pushes, p.Endpoint)
+	}
+	return nil
+}
+
+func (s *Store) PushSubscriptions(_ context.Context, userID int64) ([]auth.PushSubscription, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var list []auth.PushSubscription
+	for _, p := range s.pushes {
+		if v, ok := s.sessions[p.session]; p.UserID == userID && ok && time.Now().Before(v.expires) {
+			list = append(list, p.PushSubscription)
+		}
+	}
+	slices.SortFunc(list, func(a, b auth.PushSubscription) int { return cmp.Compare(a.ID, b.ID) })
+	return list, nil
+}
+
+func (s *Store) DeletePushSubscription(_ context.Context, userID int64, endpoint string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if p, ok := s.pushes[endpoint]; ok && (userID == 0 || p.UserID == userID) {
+		delete(s.pushes, endpoint)
+	}
+	return nil
+}
+
+func (s *Store) VAPIDKeys(_ context.Context, public, private string) (string, string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.vapid[0] == "" {
+		s.vapid = [2]string{public, private}
+	}
+	return s.vapid[0], s.vapid[1], nil
 }
 
 func (s *Store) deleteSessions(userID int64) {

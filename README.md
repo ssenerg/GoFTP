@@ -478,6 +478,15 @@ size in all (`max_size`, e.g. `2GiB`); a resumable upload counts its whole
 length when it starts, so one that does not fit is refused before it is
 sent. **Shared** shows how much was sent through each.
 
+**Shared** can also tell you when files arrive through your upload links,
+as notifications on the devices where you turn them on (Web Push): at most
+one a minute per link, naming the first file, and opening its folder when
+clicked. They last as long as that device stays signed in; signing out, or
+a new password, stops them. Browsers need a secure page for them (HTTPS, or
+`http://localhost`), and iPhones and iPads push only to web apps added to
+the home screen, which goftp is not. The server makes its VAPID key pair,
+which signs what it pushes, once, and keeps it in the database.
+
 A link never gives more than its creator may still read and share: it
 stops working when they lose those rights. It follows what it leads to
 when that is renamed or moved, and ends when that is deleted, even if it
@@ -582,6 +591,11 @@ Wrong app passwords count against the client's sign-in budget
   and `server.trusted_proxies`, otherwise every client shares the proxy's
   budget and the server cannot tell that requests arrived over HTTPS;
   goftp logs a warning when it sees proxy headers it does not trust.
+- Upload notifications are posted only to the push services of Chrome,
+  Firefox, Safari and Edge (`fcm.googleapis.com`,
+  `push.services.mozilla.com`, `push.apple.com`, `notify.windows.com`),
+  over HTTPS and without following redirects, whatever endpoint a browser
+  gives.
 - Cross-site form posts and uploads are refused (`Sec-Fetch-Site`/`Origin`
   checks, `SameSite=Lax` cookies).
 - Files are sent as attachments, with a `Content-Security-Policy` that runs

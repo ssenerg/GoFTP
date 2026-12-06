@@ -158,6 +158,55 @@
     });
   }
 
+  // Upload notifications on this device (Web Push), from the Shared page.
+  // A subscription lasts as long as the session it was sent in, so it is
+  // sent again on each visit.
+  const push = $("#push");
+  if (push && "serviceWorker" in navigator && "PushManager" in window && window.Notification) {
+    const button = $("button", push), error = $(".push-error", push);
+    const send = async (action, sub) => {
+      const resp = await fetch("/.push/", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action, ...sub.toJSON() }) });
+      if (!resp.ok) throw new Error((await detailOf(resp)) || `It did not work (error ${resp.status}).`);
+    };
+    navigator.serviceWorker.register("/.push/worker.js", { scope: "/.push/" }).then(async reg => {
+      let sub = await reg.pushManager.getSubscription();
+      const show = () => {
+        button.textContent = sub ? "Turn off" : "Turn on";
+        button.setAttribute("aria-pressed", String(!!sub));
+        push.hidden = false;
+      };
+      if (sub) send("subscribe", sub).catch(() => {});
+      show();
+      button.addEventListener("click", async () => {
+        button.disabled = true;
+        error.hidden = true;
+        try {
+          if (sub) {
+            await send("unsubscribe", sub);
+            await sub.unsubscribe();
+            sub = null;
+          } else if (await Notification.requestPermission() === "granted") {
+            const made = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: fromB64(push.dataset.key) });
+            try {
+              await send("subscribe", made);
+            } catch (e) {
+              await made.unsubscribe();
+              throw e;
+            }
+            sub = made;
+          } else {
+            throw new Error("Notifications are blocked for this site: allow them in the browser's settings.");
+          }
+        } catch (e) {
+          error.textContent = e.message || "It did not work. Try again.";
+          error.hidden = false;
+        }
+        button.disabled = false;
+        show();
+      });
+    }).catch(() => {});
+  }
+
   // Times in the visitor's time zone.
   const when = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
   for (const t of $$("time[datetime]")) {

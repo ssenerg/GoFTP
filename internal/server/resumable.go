@@ -478,6 +478,9 @@ func (s *Server) completeUpload(c fiber.Ctx, dir *os.Root, up *auth.Upload, righ
 		}
 	}
 	s.logUpload(c, path.Join(up.Dir, name), up.Length, created)
+	if up.ShareID != 0 {
+		s.notifyUpload(c, up.ShareID, path.Join(up.Dir, name))
+	}
 	return nil
 }
 

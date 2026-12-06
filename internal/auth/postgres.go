@@ -492,6 +492,48 @@ func (s *PgStore) DeleteSession(ctx context.Context, tokenHash []byte) error {
 	return err
 }
 
+func (s *PgStore) SavePushSubscription(ctx context.Context, tokenHash []byte, sub *PushSubscription) error {
+	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `INSERT INTO push_subscriptions (user_id, session_id, endpoint, p256dh, auth)
+			SELECT user_id, id, $2, $3, $4 FROM sessions WHERE token_hash = $1 AND expires_at > now()
+			ON CONFLICT (endpoint) DO UPDATE SET user_id = excluded.user_id, session_id = excluded.session_id,
+				p256dh = excluded.p256dh, auth = excluded.auth, created_at = now()
+			RETURNING id, user_id`, tokenHash, sub.Endpoint, sub.P256dh, sub.Auth).Scan(&sub.ID, &sub.UserID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx, `DELETE FROM push_subscriptions WHERE id IN (
+			SELECT id FROM push_subscriptions WHERE user_id = $1 ORDER BY created_at DESC, id DESC OFFSET $2)`,
+			sub.UserID, MaxPushSubscriptions)
+		return err
+	})
+}
+
+func (s *PgStore) PushSubscriptions(ctx context.Context, userID int64) ([]PushSubscription, error) {
+	rows, err := s.db.Query(ctx, `SELECT p.id, p.user_id, p.endpoint, p.p256dh, p.auth FROM push_subscriptions p
+		JOIN sessions s ON s.id = p.session_id WHERE p.user_id = $1 AND s.expires_at > now() ORDER BY p.id`, userID)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[PushSubscription])
+}
+
+func (s *PgStore) DeletePushSubscription(ctx context.Context, userID int64, endpoint string) error {
+	_, err := s.db.Exec(ctx, "DELETE FROM push_subscriptions WHERE endpoint = $2 AND ($1::bigint = 0 OR user_id = $1)", userID, endpoint)
+	return err
+}
+
+func (s *PgStore) VAPIDKeys(ctx context.Context, public, private string) (string, string, error) {
+	if _, err := s.db.Exec(ctx, "INSERT INTO vapid_keys (public_key, private_key) VALUES ($1, $2) ON CONFLICT DO NOTHING", public, private); err != nil {
+		return "", "", err
+	}
+	err := s.db.QueryRow(ctx, "SELECT public_key, private_key FROM vapid_keys").Scan(&public, &private)
+	return public, private, err
+}
+
 func (s *PgStore) DeleteExpiredSessions(ctx context.Context) error {
 	_, err := s.db.Exec(ctx, "DELETE FROM sessions WHERE expires_at <= now()")
 	return err

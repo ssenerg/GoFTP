@@ -15,6 +15,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/SherClockHolmes/webpush-go"
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/helmet"
 	"github.com/gofiber/fiber/v3/middleware/recover"
@@ -31,7 +32,7 @@ const readBufferSize = 16 << 10
 // contentSecurityPolicy lets pages run their own script, upload to this
 // site and show its images, media and PDFs, and nothing else.
 var contentSecurityPolicy = "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; media-src 'self'; frame-src 'self'; script-src " +
-	scriptHash + "; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+	scriptHash + "; worker-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
 
 const allowedMethods = "GET, HEAD, PUT, POST, DELETE"
 
@@ -51,6 +52,12 @@ type Server struct {
 	trashMu sync.Mutex
 	// touched notes when links were last noted as used, by ID.
 	touched sync.Map
+	// notified notes when links' creators were last told of uploads, by
+	// ID (see notifyUpload); pushClient sends that.
+	notified   sync.Map
+	pushClient webpush.HTTPClient
+	vapid      [2]string // the public and private VAPID key, once known
+	vapidMu    sync.Mutex
 	// homesChecked holds the IDs of users whose home was claimed (see
 	// claimHome); homeMu orders the claims.
 	homesChecked sync.Map
@@ -93,13 +100,14 @@ func New(cfg *config.Config, log *zap.Logger, authSvc *auth.Service) (*Server, e
 		_ = f.Close()
 	}
 	s := &Server{
-		cfg:       cfg,
-		log:       log,
-		auth:      authSvc,
-		root:      root,
-		rootPath:  rootPath,
-		errEscape: escapeError(root),
-		davLocks:  map[string]*davLock{},
+		cfg:        cfg,
+		log:        log,
+		auth:       authSvc,
+		root:       root,
+		rootPath:   rootPath,
+		errEscape:  escapeError(root),
+		davLocks:   map[string]*davLock{},
+		pushClient: newPushClient(),
 	}
 	fold, err := s.checkNames()
 	if err != nil {
@@ -170,6 +178,8 @@ func New(cfg *config.Config, log *zap.Logger, authSvc *auth.Service) (*Server, e
 	s.app.Get(passkeysPath, s.passkeysPage)
 	s.app.Post(passkeysPath, s.passkeysAction)
 	s.app.Get(devicesPath, s.devicesPage)
+	s.app.Get(pushPath+"worker.js", s.servePushWorker)
+	s.app.Post(pushPath, s.pushAction)
 	s.app.Post(devicesPath, s.devicesAction)
 	s.app.Get(strings.TrimSuffix(adminPath, "/"), s.adminHome)
 	s.app.Get(adminPath, s.adminHome)

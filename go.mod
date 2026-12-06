@@ -3,6 +3,7 @@ module goftp
 go 1.27.3
 
 require (
+	github.com/SherClockHolmes/webpush-go v1.4.0
 	github.com/casbin/casbin/v3 v3.11.0
 	github.com/descope/virtualwebauthn v1.0.5
 	github.com/go-viper/mapstructure/v2 v2.5.0

@@ -61,6 +61,7 @@
   {{if or .Shares .Links}}
   <section class="shares-section" aria-labelledby="links-title">
     <h2 id="links-title">Shared links</h2>
+    {{with $.PushKey}}<p class="push-toggle" id="push" data-key="{{.}}" hidden><span>Tell me on this device when files arrive through my upload links.</span><button type="button" class="btn small" aria-pressed="false">Turn on</button><span class="push-error" role="alert" hidden></span></p>{{end}}
     <div class="card">
       {{if .Links}}
       <table class="files list-table">
