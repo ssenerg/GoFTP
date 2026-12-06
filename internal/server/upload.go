@@ -389,6 +389,7 @@ func (s *Server) linkUpload(c fiber.Ctx, tus bool) error {
 		}
 		sent += size
 		s.logUpload(c, path.Join(sh.Path, got), size, true)
+		s.notifyUpload(c, sh.ID, path.Join(sh.Path, got))
 		stored = append(stored, name)
 		_ = part.Close()
 	}

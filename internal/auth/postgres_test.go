@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/url"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -367,5 +368,71 @@ func TestPgShareLimit(t *testing.T) {
 	var n int
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM shares").Scan(&n); err != nil || n != auth.MaxShares {
 		t.Errorf("%d links after purging, want %d: %v", n, auth.MaxShares, err)
+	}
+}
+
+func TestPgPushSubscriptions(t *testing.T) {
+	pool, _ := dbtest.Open(t)
+	st := auth.NewPgStore(pool)
+	ctx := context.Background()
+	var users []*auth.User
+	var sessions [][]byte
+	for _, name := range []string{"dave", "erin"} {
+		if _, err := st.CreateUser(ctx, name, "hash"); err != nil {
+			t.Fatal(err)
+		}
+		u, err := st.UserByName(ctx, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h := tokenHash()
+		if err := st.CreateSession(ctx, h, u, time.Now().Add(time.Hour), auth.Client{}); err != nil {
+			t.Fatal(err)
+		}
+		users, sessions = append(users, u), append(sessions, h)
+	}
+	sub := func(i int) *auth.PushSubscription {
+		return &auth.PushSubscription{Endpoint: "https://fcm.googleapis.com/fcm/send/" + strconv.Itoa(i), P256dh: "key", Auth: "secret"}
+	}
+	if err := st.SavePushSubscription(ctx, tokenHash(), sub(0)); !errors.Is(err, auth.ErrNotFound) {
+		t.Errorf("without a session: %v", err)
+	}
+	// A user's subscriptions are capped; the newest survive.
+	for i := range auth.MaxPushSubscriptions + 1 {
+		if err := st.SavePushSubscription(ctx, sessions[0], sub(i)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, err := st.PushSubscriptions(ctx, users[0].ID)
+	if err != nil || len(list) != auth.MaxPushSubscriptions || list[0].Endpoint != sub(1).Endpoint || list[0].UserID != users[0].ID {
+		t.Fatalf("subscriptions: %d %v", len(list), err)
+	}
+	// One browser, one user: the endpoint moves to whoever subscribed last.
+	if err := st.SavePushSubscription(ctx, sessions[1], sub(1)); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ := st.PushSubscriptions(ctx, users[1].ID); len(list) != 1 || list[0].Endpoint != sub(1).Endpoint {
+		t.Errorf("erin's: %v", list)
+	}
+	if err := st.DeletePushSubscription(ctx, users[0].ID, sub(1).Endpoint); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ := st.PushSubscriptions(ctx, users[1].ID); len(list) != 1 {
+		t.Error("dave deleted erin's subscription")
+	}
+	// They end with their session.
+	if err := st.DeleteSession(ctx, sessions[0]); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ := st.PushSubscriptions(ctx, users[0].ID); len(list) != 0 {
+		t.Errorf("after signing out: %d", len(list))
+	}
+
+	// The VAPID key pair is made once.
+	if pub, priv, err := st.VAPIDKeys(ctx, "pub1", "priv1"); err != nil || pub != "pub1" || priv != "priv1" {
+		t.Fatalf("VAPID keys: %s %s %v", pub, priv, err)
+	}
+	if pub, priv, err := st.VAPIDKeys(ctx, "pub2", "priv2"); err != nil || pub != "pub1" || priv != "priv1" {
+		t.Errorf("VAPID keys replaced: %s %s %v", pub, priv, err)
 	}
 }

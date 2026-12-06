@@ -484,6 +484,7 @@ type sharesData struct {
 	Created          *createdLink
 	Notice           string
 	Error            string
+	PushKey          string // the VAPID public key, to turn upload notifications on with
 }
 
 type sharedLink struct {
@@ -558,6 +559,12 @@ func (s *Server) renderShares(c fiber.Ctx, status int, notice, failure string, c
 		return err
 	}
 	data := sharesData{page: s.page(c, "Shared"), All: all, Created: created, Notice: notice, Error: failure}
+	if data.Shares {
+		if data.PushKey, _, err = s.vapidKeys(ctx); err != nil {
+			// Upload notifications cannot be turned on; the rest works.
+			s.log.Warn("VAPID keys", zap.Error(err))
+		}
+	}
 	if data.Folders, data.WithYou, err = s.folderShares(c, u, all); err != nil {
 		return err
 	}

@@ -189,6 +189,20 @@ type Store interface {
 	// DeleteOtherSessions ends userID's sessions but the one of keep.
 	DeleteOtherSessions(ctx context.Context, userID int64, keep []byte) error
 	DeleteSession(ctx context.Context, tokenHash []byte) error
+
+	// SavePushSubscription keeps sub, and sets its ID and UserID, for the
+	// user of the unexpired session of tokenHash (ErrNotFound if none) until
+	// that session ends, replacing a subscription of the same endpoint. It
+	// may drop the user's oldest subscriptions to bound their number.
+	SavePushSubscription(ctx context.Context, tokenHash []byte, sub *PushSubscription) error
+	// PushSubscriptions lists userID's subscriptions of unexpired sessions.
+	PushSubscriptions(ctx context.Context, userID int64) ([]PushSubscription, error)
+	// DeletePushSubscription forgets the subscription of endpoint, if
+	// userID (unless 0) has it.
+	DeletePushSubscription(ctx context.Context, userID int64, endpoint string) error
+	// VAPIDKeys stores public and private as the server's VAPID key pair,
+	// unless one is stored already, and returns the stored pair.
+	VAPIDKeys(ctx context.Context, public, private string) (string, string, error)
 	DeleteExpiredSessions(ctx context.Context) error
 
 	// CreateShare stores sh and sets its ID and CreatedAt, unless its
