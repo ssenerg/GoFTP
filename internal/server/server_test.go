@@ -190,7 +190,7 @@ func TestListing(t *testing.T) {
 	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
 		t.Errorf("content-type %q", ct)
 	}
-	for _, want := range []string{`href="/sub/"`, `href="/a.txt"`, `href="/B.txt"`, `href="/weird%20%23%3F%25name.txt"`, "&lt;script&gt;.txt"} {
+	for _, want := range []string{`href="/sub/"`, `href="/a.txt?view"`, `href="/B.txt?view"`, `href="/weird%20%23%3F%25name.txt?view"`, "&lt;script&gt;.txt"} {
 		if !strings.Contains(body, want) {
 			t.Errorf("listing lacks %s", want)
 		}
@@ -200,8 +200,8 @@ func TestListing(t *testing.T) {
 			t.Errorf("listing exposes %q", hidden)
 		}
 	}
-	if strings.Index(body, `href="/sub/"`) > strings.Index(body, `href="/a.txt"`) ||
-		strings.Index(body, `href="/a.txt"`) > strings.Index(body, `href="/B.txt"`) {
+	if strings.Index(body, `href="/sub/"`) > strings.Index(body, `href="/a.txt?view"`) ||
+		strings.Index(body, `href="/a.txt?view"`) > strings.Index(body, `href="/B.txt?view"`) {
 		t.Error("expected directories first, then case-insensitive name order")
 	}
 	if strings.Contains(body, "Parent folder") || !strings.Contains(body, "1 folder · 4 files · 8 B") {
@@ -210,7 +210,7 @@ func TestListing(t *testing.T) {
 
 	resp, body = f.do(t, "GET", "/sub/")
 	expectStatus(t, resp, 200)
-	for _, want := range []string{`<a href="/"><svg class="i kind"`, `href="/sub/c.txt"`, `<a href="/sub/" aria-current="page">sub</a>`, `<use href="#i-text"/>`} {
+	for _, want := range []string{`<a href="/"><svg class="i kind"`, `href="/sub/c.txt?view"`, `<a href="/sub/" aria-current="page">sub</a>`, `<use href="#i-text"/>`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("sub listing lacks %s", want)
 		}

@@ -125,7 +125,7 @@ func TestShareFolder(t *testing.T) {
 	}
 	resp, body := visitor.do(t, "GET", link+"/", "Accept", "text/html")
 	expectStatus(t, resp, http.StatusOK)
-	for _, want := range []string{`<h1>docs`, `href="` + link + `/a.txt"`, `href="` + link + `/sub/"`, `Shared by <strong>` + userOfRole("admin") + `</strong>`, `href="?zip"`} {
+	for _, want := range []string{`<h1>docs`, `href="` + link + `/a.txt?view"`, `href="` + link + `/sub/"`, `Shared by <strong>` + userOfRole("admin") + `</strong>`, `href="?zip"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("listing lacks %s", want)
 		}
@@ -155,7 +155,7 @@ func TestShareFolder(t *testing.T) {
 		t.Errorf("folder without the slash: %d %q", resp.StatusCode, resp.Header.Get("Location"))
 	}
 	_, body = visitor.do(t, "GET", link+"/sub/", "Accept", "text/html")
-	if !strings.Contains(body, `href="`+link+`/sub/b.txt"`) || !strings.Contains(body, `href="`+link+`/"`) {
+	if !strings.Contains(body, `href="`+link+`/sub/b.txt?view"`) || !strings.Contains(body, `href="`+link+`/"`) {
 		t.Error("subfolder links lead elsewhere")
 	}
 

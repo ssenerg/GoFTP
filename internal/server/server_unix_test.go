@@ -65,7 +65,7 @@ func TestSymlinks(t *testing.T) {
 	}
 
 	_, body := f.do(t, "GET", "/")
-	for _, want := range []string{`href="/to-real/"`, `href="/to-file.txt"`} {
+	for _, want := range []string{`href="/to-real/"`, `href="/to-file.txt?view"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("listing lacks %s", want)
 		}
@@ -197,7 +197,7 @@ func TestSymlinksFollowTargetRules(t *testing.T) {
 		}
 	}
 	_, body := anon.do(t, "GET", "/public/")
-	for _, want := range []string{`href="/public/readme.txt"`, `href="/public/ok.txt"`, `href="/public/shared/"`} {
+	for _, want := range []string{`href="/public/readme.txt?view"`, `href="/public/ok.txt?view"`, `href="/public/shared/"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("listing lacks %s", want)
 		}
