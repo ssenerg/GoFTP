@@ -43,9 +43,10 @@
     {{else if eq .Preview "video"}}<video class="share-preview" src="{{.Src}}" controls preload="metadata"></video>
     {{else if eq .Preview "audio"}}<audio src="{{.Src}}" controls preload="metadata"></audio>
     {{else if eq .Preview "pdf"}}<iframe class="share-preview share-pdf" src="{{.Src}}" title="{{.Name}}"></iframe>
+    {{else if eq .Preview "text"}}<pre class="text-view share-text" tabindex="0">{{.Text}}</pre>
     {{else}}<span class="share-icon" aria-hidden="true"><svg class="i kind k-{{.Kind}}"><use href="#i-{{.Kind}}"/></svg></span>{{end}}
     <h1>{{.Name}}</h1>
-    <p class="muted">{{.Size}} · modified <time datetime="{{.ModISO}}">{{.ModTime}}</time></p>
+    <p class="muted">{{.Size}} · modified <time datetime="{{.ModISO}}">{{.ModTime}}</time>{{if .TextCut}} · showing the first 256 KiB{{end}}</p>
     <a class="btn primary" href="{{.Href}}" download><svg class="i" aria-hidden="true"><use href="#i-download"/></svg>Download</a>
     {{with $.Share}}<p class="muted small">Link expires <time datetime="{{.ExpiresISO}}">{{.Expires}}</time></p>{{end}}
   </div>

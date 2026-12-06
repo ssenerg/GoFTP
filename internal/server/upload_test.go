@@ -137,7 +137,7 @@ func TestPutUpload(t *testing.T) {
 	if got := readFile(t, f.dir, "sub/new.txt"); got != "second" {
 		t.Errorf("content %q", got)
 	}
-	if _, body := f.do(t, "GET", "/sub/"); !strings.Contains(body, `href="/sub/new.txt"`) {
+	if _, body := f.do(t, "GET", "/sub/"); !strings.Contains(body, `href="/sub/new.txt?view"`) {
 		t.Error("uploaded file not listed")
 	}
 	if resp, body := f.do(t, "GET", "/sub/new.txt"); resp.StatusCode != 200 || body != "second" {
@@ -309,7 +309,7 @@ func TestLockFiles(t *testing.T) {
 
 	_, body := f.do(t, "GET", "/")
 	for _, name := range []string{"stale.txt", "live.txt"} {
-		if !strings.Contains(body, `href="/`+name+`"`) {
+		if !strings.Contains(body, `href="/`+name+`?view"`) {
 			t.Errorf("goftp lock hides %s", name)
 		}
 	}

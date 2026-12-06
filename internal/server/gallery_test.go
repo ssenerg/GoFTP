@@ -19,7 +19,7 @@ func TestGallery(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	f.write(t, "photos/notes.txt", "notes")
+	f.write(t, "photos/notes.bin", "notes")
 	f.write(t, "docs/a.txt", "a")
 	f.write(t, "docs/b.pdf", "b")
 	f.write(t, "docs/c.jpg", "c")
