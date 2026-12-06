@@ -453,8 +453,8 @@ curl -H "Authorization: Bearer $TOKEN" -H "Accept: application/json" "https://ho
 A link lets people without an account open a file or a folder, until it
 expires after an hour, a day, 7 days or 30 days. Create one from Share in
 a folder, or from the ⋯ menu of a file or folder; a link can also need a
-password (at least 8 characters). The link is shown once: only a hash of
-it is stored. Visitors of a folder's link can browse it, download its
+password (at least 8 characters). The link is shown once, with a QR code
+to open it on a phone: only a hash of it is stored. Visitors of a folder's link can browse it, download its
 files and download it as a zip.
 
 A link to a folder can instead let people upload into it, like a drop

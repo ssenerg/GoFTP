@@ -17,6 +17,7 @@
       <p class="copyable"><code id="share-link">{{.URL}}</code><button type="button" class="btn small" data-copy="share-link" hidden><svg class="i" aria-hidden="true"><use href="#i-copy"/></svg>Copy</button></p>
       <p class="onetime-note">Copy it now: it is shown only here, once.</p>
     </div>
+    {{with .QR}}<div class="share-qr">{{.}}<span>Scan to open it on a phone</span></div>{{end}}
   </div>
   {{end}}
   {{with .Notice}}<div class="alert success banner" role="status"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span>{{.}}</span></div>{{end}}

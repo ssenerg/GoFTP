@@ -2,6 +2,7 @@ package server
 
 import (
 	"errors"
+	"html/template"
 	"mime"
 	"os"
 	"path"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 	"go.uber.org/zap"
+	"rsc.io/qr"
 
 	"goftp/internal/auth"
 	"goftp/internal/config"
@@ -505,6 +507,7 @@ type createdLink struct {
 	MaxUses             string // e.g. "10 downloads"; "" if not limited
 	MaxSize             string // e.g. "2.0 GiB" for upload links; "" if not limited
 	Expires, ExpiresISO string
+	QR                  template.HTML // the link, to scan with a phone
 }
 
 // useCount says how often a link was used, e.g. "3 of 10 downloads" or
@@ -727,12 +730,16 @@ func (s *Server) createShare(c fiber.Ctx, u *auth.User, form map[string]string) 
 	if sh.MaxBytes > 0 {
 		maxSize = formatSize(sh.MaxBytes)
 	}
+	var code template.HTML
+	if q, err := qr.Encode(link, qr.M); err == nil {
+		code = qrSVG(q, "QR code of the link")
+	}
 	if !strings.Contains(c.Get(fiber.HeaderAccept), fiber.MIMETextHTML) {
 		return c.Status(fiber.StatusCreated).JSON(fiber.Map{"id": sh.ID, "url": link, "expires_at": expires.Format(time.RFC3339),
-			"upload": sh.Upload, "max_uses": sh.MaxUses, "max_bytes": sh.MaxBytes, "max_size": maxSize})
+			"upload": sh.Upload, "max_uses": sh.MaxUses, "max_bytes": sh.MaxBytes, "max_size": maxSize, "qr": string(code)})
 	}
 	created := &createdLink{URL: link, Name: shareName(urlPath), Password: sh.PasswordHash != "", Upload: sh.Upload, MaxSize: maxSize,
-		Expires: shownTime(expires), ExpiresISO: isoTime(expires)}
+		Expires: shownTime(expires), ExpiresISO: isoTime(expires), QR: code}
 	if sh.MaxUses > 0 {
 		created.MaxUses = plural(sh.MaxUses, useNoun(sh))
 	}

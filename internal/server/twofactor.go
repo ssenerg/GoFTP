@@ -79,16 +79,17 @@ func (s *Server) setupOf(c fiber.Ctx, u *auth.User, secret string) (*twoFactorSe
 	if err != nil {
 		return nil, err
 	}
-	setup.QR = qrSVG(code)
+	setup.QR = qrSVG(code, "QR code of the key")
 	return setup, nil
 }
 
-// qrSVG draws code, with the quiet zone around it that scanners need.
-func qrSVG(code *qr.Code) template.HTML {
+// qrSVG draws code, labelled label, with the quiet zone around it that
+// scanners need.
+func qrSVG(code *qr.Code, label string) template.HTML {
 	const quiet = 4
 	var b strings.Builder
 	n := code.Size + 2*quiet
-	fmt.Fprintf(&b, `<svg class="qr" viewBox="0 0 %d %d" role="img" aria-label="QR code of the key" shape-rendering="crispEdges">`, n, n)
+	fmt.Fprintf(&b, `<svg class="qr" viewBox="0 0 %d %d" role="img" aria-label="%s" shape-rendering="crispEdges">`, n, n, template.HTMLEscapeString(label))
 	fmt.Fprintf(&b, `<rect width="%d" height="%d" fill="#fff"/><path fill="#000" d="`, n, n)
 	for y := range code.Size {
 		for x := 0; x < code.Size; x++ {

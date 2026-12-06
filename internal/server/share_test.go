@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"rsc.io/qr"
+
 	"goftp/internal/auth"
 )
 
@@ -31,6 +33,7 @@ func createShare(t *testing.T, f *fixture, role, p, expires, password string) st
 		ID        int64  `json:"id"`
 		URL       string `json:"url"`
 		ExpiresAt string `json:"expires_at"`
+		QR        string `json:"qr"`
 	}
 	if err := json.Unmarshal([]byte(body), &link); err != nil {
 		t.Fatalf("%s: %v", body, err)
@@ -41,6 +44,9 @@ func createShare(t *testing.T, f *fixture, role, p, expires, password string) st
 	}
 	if exp, err := time.Parse(time.RFC3339, link.ExpiresAt); err != nil || exp.Before(time.Now()) {
 		t.Errorf("expires_at %q", link.ExpiresAt)
+	}
+	if code, err := qr.Encode(link.URL, qr.M); err != nil || link.QR != string(qrSVG(code, "QR code of the link")) {
+		t.Errorf("qr %.40q", link.QR)
 	}
 	return strings.TrimSuffix(token, "/")
 }
@@ -93,9 +99,13 @@ func TestShareCreate(t *testing.T) {
 	// Browsers get the link on a page, once.
 	resp, body := post("admin", "action=create&path=/docs/&expires=7d&password=correct+horse", "Accept", "text/html")
 	expectStatus(t, resp, http.StatusCreated)
-	if !regexp.MustCompile(`<code id="share-link">http://example.com/\.share/[A-Za-z0-9_-]{43}/</code>`).MatchString(body) ||
-		!strings.Contains(body, "and its password") || !strings.Contains(body, "<strong>docs</strong>") {
-		t.Errorf("link not shown: %s", body)
+	shown := regexp.MustCompile(`<code id="share-link">(http://example.com/\.share/[A-Za-z0-9_-]{43}/)</code>`).FindStringSubmatch(body)
+	if shown == nil || !strings.Contains(body, "and its password") || !strings.Contains(body, "<strong>docs</strong>") {
+		t.Fatalf("link not shown: %s", body)
+	}
+	// With a QR code of it.
+	if code, err := qr.Encode(shown[1], qr.M); err != nil || !strings.Contains(body, string(qrSVG(code, "QR code of the link"))) {
+		t.Errorf("no QR code of %s (%v)", shown[1], err)
 	}
 	created := f.logs.entries("share created")
 	if len(created) != 4 || created[3]["path"] != "/docs" || created[3]["password"] != true || created[3]["user"] != userOfRole("admin") {

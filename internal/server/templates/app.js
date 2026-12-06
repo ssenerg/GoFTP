@@ -406,6 +406,16 @@
         actions.append(copy);
         result.append(actions);
       }
+      if (link.qr) {
+        // The server's own SVG, from this same answer.
+        const qr = document.createElement("div");
+        qr.className = "share-qr";
+        qr.innerHTML = link.qr;
+        const hint = document.createElement("span");
+        hint.textContent = "Scan to open it on a phone";
+        qr.append(hint);
+        result.append(qr);
+      }
       result.append(note);
       form.replaceChildren(result);
       url.focus();
