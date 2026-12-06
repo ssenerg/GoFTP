@@ -35,6 +35,16 @@ type TwoFactor struct {
 	RecoveryCodes int    // how many are left
 }
 
+// SessionInfo is one of a user's sessions, as they see it.
+type SessionInfo struct {
+	ID         int64
+	Agent      string // the User-Agent of the browser or app it was last used from
+	IP         string // the address it was last used from
+	CreatedAt  time.Time
+	LastSeenAt time.Time
+	Current    bool // the session asked about
+}
+
 // Share is a link that lets people without an account read a file or
 // folder until it expires, or upload into a folder.
 type Share struct {
@@ -164,12 +174,20 @@ type Store interface {
 	// DeletePasskey deletes userID's passkey id (ErrNotFound if none).
 	DeletePasskey(ctx context.Context, userID, id int64) error
 
-	// CreateSession starts a session for u, unless u was deleted or changed
-	// password since it was read (ErrNotFound). It may drop the user's
-	// oldest sessions to bound their number.
-	CreateSession(ctx context.Context, tokenHash []byte, u *User, expires time.Time) error
-	// SessionUser returns the user of an unexpired session.
-	SessionUser(ctx context.Context, tokenHash []byte) (*User, error)
+	// CreateSession starts a session for u, used from from, unless u was
+	// deleted or changed password since it was read (ErrNotFound). It may
+	// drop the user's oldest sessions to bound their number.
+	CreateSession(ctx context.Context, tokenHash []byte, u *User, expires time.Time, from Client) error
+	// SessionUser returns the user of an unexpired session, and notes that
+	// it was used now from from; at most once a minute.
+	SessionUser(ctx context.Context, tokenHash []byte, from Client) (*User, error)
+	// UserSessions lists userID's unexpired sessions, the one of current
+	// first, then the last used.
+	UserSessions(ctx context.Context, userID int64, current []byte) ([]SessionInfo, error)
+	// DeleteUserSession ends userID's session id (ErrNotFound if none).
+	DeleteUserSession(ctx context.Context, userID, id int64) error
+	// DeleteOtherSessions ends userID's sessions but the one of keep.
+	DeleteOtherSessions(ctx context.Context, userID int64, keep []byte) error
 	DeleteSession(ctx context.Context, tokenHash []byte) error
 	DeleteExpiredSessions(ctx context.Context) error
 

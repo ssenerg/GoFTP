@@ -54,7 +54,8 @@ func userOf(c fiber.Ctx) *auth.User {
 }
 
 func dbContext(c fiber.Ctx) (context.Context, context.CancelFunc) {
-	return context.WithTimeout(c.Context(), dbTimeout)
+	from := auth.Client{IP: strings.Clone(c.IP()), Agent: strings.Clone(c.Get(fiber.HeaderUserAgent))}
+	return context.WithTimeout(auth.WithClient(c.Context(), from), dbTimeout)
 }
 
 // checkOrigin rejects cross-origin form posts and uploads the way Go's

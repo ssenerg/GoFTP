@@ -42,6 +42,7 @@ type upload struct {
 type session struct {
 	userID  int64
 	expires time.Time
+	info    auth.SessionInfo
 }
 
 var _ auth.Store = (*Store)(nil)
@@ -503,25 +504,78 @@ func (s *Store) AppPasswordUser(_ context.Context, username string, tokenHash []
 	return &c, nil
 }
 
-func (s *Store) CreateSession(_ context.Context, tokenHash []byte, u *auth.User, expires time.Time) error {
+func (s *Store) CreateSession(_ context.Context, tokenHash []byte, u *auth.User, expires time.Time, from auth.Client) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if cur, ok := s.users[u.ID]; !ok || cur.PasswordHash != u.PasswordHash {
 		return auth.ErrNotFound
 	}
-	s.sessions[string(tokenHash)] = session{userID: u.ID, expires: expires}
+	s.nextID++
+	now := time.Now()
+	s.sessions[string(tokenHash)] = session{userID: u.ID, expires: expires,
+		info: auth.SessionInfo{ID: s.nextID, Agent: from.Agent, IP: from.IP, CreatedAt: now, LastSeenAt: now}}
 	return nil
 }
 
-func (s *Store) SessionUser(_ context.Context, tokenHash []byte) (*auth.User, error) {
+func (s *Store) SessionUser(_ context.Context, tokenHash []byte, from auth.Client) (*auth.User, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	v, ok := s.sessions[string(tokenHash)]
 	if !ok || !time.Now().Before(v.expires) {
 		return nil, auth.ErrNotFound
 	}
+	if time.Since(v.info.LastSeenAt) >= time.Minute {
+		v.info.Agent, v.info.IP, v.info.LastSeenAt = from.Agent, from.IP, time.Now()
+		s.sessions[string(tokenHash)] = v
+	}
 	c := *s.users[v.userID]
 	return &c, nil
+}
+
+func (s *Store) UserSessions(_ context.Context, userID int64, current []byte) ([]auth.SessionInfo, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var list []auth.SessionInfo
+	for k, v := range s.sessions {
+		if v.userID == userID && time.Now().Before(v.expires) {
+			si := v.info
+			si.Current = k == string(current)
+			list = append(list, si)
+		}
+	}
+	slices.SortFunc(list, func(a, b auth.SessionInfo) int {
+		if a.Current != b.Current {
+			if a.Current {
+				return -1
+			}
+			return 1
+		}
+		return cmp.Or(b.LastSeenAt.Compare(a.LastSeenAt), cmp.Compare(b.ID, a.ID))
+	})
+	return list, nil
+}
+
+func (s *Store) DeleteUserSession(_ context.Context, userID, id int64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, v := range s.sessions {
+		if v.userID == userID && v.info.ID == id {
+			delete(s.sessions, k)
+			return nil
+		}
+	}
+	return auth.ErrNotFound
+}
+
+func (s *Store) DeleteOtherSessions(_ context.Context, userID int64, keep []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, v := range s.sessions {
+		if v.userID == userID && k != string(keep) {
+			delete(s.sessions, k)
+		}
+	}
+	return nil
 }
 
 func (s *Store) DeleteSession(_ context.Context, tokenHash []byte) error {

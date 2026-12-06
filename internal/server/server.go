@@ -169,6 +169,8 @@ func New(cfg *config.Config, log *zap.Logger, authSvc *auth.Service) (*Server, e
 	s.app.Post(passkeyLoginPath, s.passkeyLogin)
 	s.app.Get(passkeysPath, s.passkeysPage)
 	s.app.Post(passkeysPath, s.passkeysAction)
+	s.app.Get(devicesPath, s.devicesPage)
+	s.app.Post(devicesPath, s.devicesAction)
 	s.app.Get(strings.TrimSuffix(adminPath, "/"), s.adminHome)
 	s.app.Get(adminPath, s.adminHome)
 	s.app.Get(usersPath, s.usersPage)

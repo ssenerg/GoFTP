@@ -431,14 +431,14 @@ func (s *PgStore) DeleteUser(ctx context.Context, userID int64) error {
 // maxUserSessions bounds the sessions a single user can pile up.
 const maxUserSessions = 100
 
-func (s *PgStore) CreateSession(ctx context.Context, tokenHash []byte, u *User, expires time.Time) error {
+func (s *PgStore) CreateSession(ctx context.Context, tokenHash []byte, u *User, expires time.Time, from Client) error {
 	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		// The row lock orders this against SetPassword: either its update
 		// comes first and the hash no longer matches, or its deletion of
 		// the user's sessions sees this one.
-		tag, err := tx.Exec(ctx, `INSERT INTO sessions (token_hash, user_id, expires_at)
-			SELECT $1, id, $3 FROM users WHERE id = $2 AND password_hash = $4 FOR SHARE`,
-			tokenHash, u.ID, expires, u.PasswordHash)
+		tag, err := tx.Exec(ctx, `INSERT INTO sessions (token_hash, user_id, expires_at, user_agent, ip)
+			SELECT $1, id, $3, $5, $6 FROM users WHERE id = $2 AND password_hash = $4 FOR SHARE`,
+			tokenHash, u.ID, expires, u.PasswordHash, from.Agent, from.IP)
 		if err != nil {
 			return err
 		}
@@ -452,10 +452,39 @@ func (s *PgStore) CreateSession(ctx context.Context, tokenHash []byte, u *User, 
 	})
 }
 
-func (s *PgStore) SessionUser(ctx context.Context, tokenHash []byte) (*User, error) {
-	return scanUser(s.db.QueryRow(ctx, `SELECT u.id, u.username, u.password_hash, u.must_change_password, u.created_at, u.home_quota,
+func (s *PgStore) SessionUser(ctx context.Context, tokenHash []byte, from Client) (*User, error) {
+	return scanUser(s.db.QueryRow(ctx, `WITH seen AS (
+			UPDATE sessions SET last_seen_at = now(), user_agent = $2, ip = $3
+			WHERE token_hash = $1 AND expires_at > now() AND last_seen_at < now() - interval '1 minute')
+		SELECT u.id, u.username, u.password_hash, u.must_change_password, u.created_at, u.home_quota,
 		u.totp_secret IS NOT NULL FROM sessions s JOIN users u ON u.id = s.user_id
-		WHERE s.token_hash = $1 AND s.expires_at > now()`, tokenHash))
+		WHERE s.token_hash = $1 AND s.expires_at > now()`, tokenHash, from.Agent, from.IP))
+}
+
+func (s *PgStore) UserSessions(ctx context.Context, userID int64, current []byte) ([]SessionInfo, error) {
+	rows, err := s.db.Query(ctx, `SELECT id, user_agent, ip, created_at, last_seen_at, coalesce(token_hash = $2, false) AS current FROM sessions
+		WHERE user_id = $1 AND expires_at > now() ORDER BY current DESC, last_seen_at DESC, id DESC`, userID, current)
+	if err != nil {
+		return nil, err
+	}
+	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (SessionInfo, error) {
+		var si SessionInfo
+		err := row.Scan(&si.ID, &si.Agent, &si.IP, &si.CreatedAt, &si.LastSeenAt, &si.Current)
+		return si, err
+	})
+}
+
+func (s *PgStore) DeleteUserSession(ctx context.Context, userID, id int64) error {
+	tag, err := s.db.Exec(ctx, "DELETE FROM sessions WHERE user_id = $1 AND id = $2", userID, id)
+	if err == nil && tag.RowsAffected() == 0 {
+		err = ErrNotFound
+	}
+	return err
+}
+
+func (s *PgStore) DeleteOtherSessions(ctx context.Context, userID int64, keep []byte) error {
+	_, err := s.db.Exec(ctx, "DELETE FROM sessions WHERE user_id = $1 AND token_hash <> $2", userID, keep)
+	return err
 }
 
 func (s *PgStore) DeleteSession(ctx context.Context, tokenHash []byte) error {

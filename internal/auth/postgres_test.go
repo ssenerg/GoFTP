@@ -48,10 +48,10 @@ func TestPgSessions(t *testing.T) {
 	}
 
 	expired := tokenHash()
-	if err := st.CreateSession(ctx, expired, dave, time.Now().Add(-time.Minute)); err != nil {
+	if err := st.CreateSession(ctx, expired, dave, time.Now().Add(-time.Minute), auth.Client{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := st.SessionUser(ctx, expired); !errors.Is(err, auth.ErrNotFound) {
+	if _, err := st.SessionUser(ctx, expired, auth.Client{}); !errors.Is(err, auth.ErrNotFound) {
 		t.Errorf("expired session: %v", err)
 	}
 	// A user's sessions are capped; the newest survive.
@@ -59,7 +59,7 @@ func TestPgSessions(t *testing.T) {
 	for range 105 {
 		h := tokenHash()
 		hashes = append(hashes, h)
-		if err := st.CreateSession(ctx, h, dave, time.Now().Add(time.Hour)); err != nil {
+		if err := st.CreateSession(ctx, h, dave, time.Now().Add(time.Hour), auth.Client{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -67,14 +67,14 @@ func TestPgSessions(t *testing.T) {
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM sessions").Scan(&n); err != nil || n != 100 {
 		t.Errorf("%d sessions kept: %v", n, err)
 	}
-	if u, err := st.SessionUser(ctx, hashes[104]); err != nil || u.Username != "dave" {
+	if u, err := st.SessionUser(ctx, hashes[104], auth.Client{}); err != nil || u.Username != "dave" {
 		t.Errorf("newest session: %v %v", u, err)
 	}
-	if _, err := st.SessionUser(ctx, hashes[0]); !errors.Is(err, auth.ErrNotFound) {
+	if _, err := st.SessionUser(ctx, hashes[0], auth.Client{}); !errors.Is(err, auth.ErrNotFound) {
 		t.Errorf("oldest session kept: %v", err)
 	}
 
-	if err := st.CreateSession(ctx, expired, dave, time.Now().Add(-time.Minute)); err != nil {
+	if err := st.CreateSession(ctx, expired, dave, time.Now().Add(-time.Minute), auth.Client{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.DeleteExpiredSessions(ctx); err != nil {
@@ -82,6 +82,42 @@ func TestPgSessions(t *testing.T) {
 	}
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM sessions WHERE expires_at <= now()").Scan(&n); err != nil || n != 0 {
 		t.Errorf("%d expired sessions left: %v", n, err)
+	}
+
+	// Sessions note where they were last used from, at most once a minute.
+	mine, other := hashes[104], hashes[103]
+	phone := auth.Client{IP: "192.0.2.7", Agent: "phone"}
+	if err := st.DeleteOtherSessions(ctx, dave.ID, mine); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.CreateSession(ctx, other, dave, time.Now().Add(time.Hour), phone); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, "UPDATE sessions SET last_seen_at = now() - interval '2 minutes' WHERE token_hash = $1", mine); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SessionUser(ctx, mine, auth.Client{IP: "198.51.100.1", Agent: "laptop"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SessionUser(ctx, other, auth.Client{IP: "203.0.113.9", Agent: "thief"}); err != nil {
+		t.Fatal(err)
+	}
+	list, err := st.UserSessions(ctx, dave.ID, mine)
+	if err != nil || len(list) != 2 || !list[0].Current || list[0].Agent != "laptop" || list[0].IP != "198.51.100.1" ||
+		list[1].Current || list[1].Agent != "phone" || list[1].IP != "192.0.2.7" || time.Since(list[0].LastSeenAt) > time.Minute {
+		t.Fatalf("sessions: %+v %v", list, err)
+	}
+	if err := st.DeleteUserSession(ctx, id+1, list[1].ID); !errors.Is(err, auth.ErrNotFound) {
+		t.Errorf("deleting another user's session: %v", err)
+	}
+	if err := st.DeleteUserSession(ctx, dave.ID, list[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.SessionUser(ctx, other, auth.Client{}); !errors.Is(err, auth.ErrNotFound) {
+		t.Errorf("ended session: %v", err)
+	}
+	if list, err := st.UserSessions(ctx, dave.ID, nil); err != nil || len(list) != 1 || list[0].Current {
+		t.Errorf("sessions left: %+v %v", list, err)
 	}
 }
 

@@ -151,7 +151,7 @@ func (s *Service) checkLogin(ctx context.Context, username, password string) (*U
 
 func (s *Service) newSession(ctx context.Context, u *User) (*Session, error) {
 	sess := &Session{Token: newToken(), Expires: time.Now().Add(s.ttl), User: u}
-	if err := s.store.CreateSession(ctx, tokenHash(sess.Token), u, sess.Expires); err != nil {
+	if err := s.store.CreateSession(ctx, tokenHash(sess.Token), u, sess.Expires, clientOf(ctx)); err != nil {
 		return nil, err
 	}
 	return sess, nil
@@ -170,12 +170,13 @@ func tokenHash(token string) []byte {
 	return sum[:]
 }
 
-// Authenticate returns the user of a live session, or ErrNotFound.
+// Authenticate returns the user of a live session, or ErrNotFound, and
+// notes that it was used from the client of ctx (see WithClient).
 func (s *Service) Authenticate(ctx context.Context, token string) (*User, error) {
 	if len(token) != 43 {
 		return nil, ErrNotFound
 	}
-	return s.store.SessionUser(ctx, tokenHash(token))
+	return s.store.SessionUser(ctx, tokenHash(token), clientOf(ctx))
 }
 
 func (s *Service) Logout(ctx context.Context, token string) error {

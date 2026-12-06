@@ -169,6 +169,14 @@ paths still apply under a denial, also those of a user's roles: with both
 examples, bob may read the handbook. A denial cannot take away what the
 rules for `anonymous` allow, since anyone may sign out.
 
+### Signed-in devices
+
+**Signed-in devices** in the account menu lists where a user is signed in:
+the browser or app and system of each session (e.g. *Firefox on macOS*),
+the address it was last used from, and when (noted at most once a minute).
+A device they do not know can be signed out there, or all but the one in
+hand at once; then they should change their password.
+
 ## Personal folders
 
 Every user has a home, `/home/NAME/`, under **My files** in the top bar:
