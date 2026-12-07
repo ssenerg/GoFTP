@@ -35,19 +35,24 @@ func (s *Service) Favorites(ctx context.Context, u *User) ([]Favorite, error) {
 
 // MoveFavorites has everyone's favorites of the file or folder at the URL
 // path from, or of what is in it, follow it to to, where it moved; they go
-// with to "", as it was deleted.
+// with to "", as it was deleted, or where their user may not read it, as
+// they would show them where.
 func (s *Service) MoveFavorites(ctx context.Context, from, to string) error {
 	favs, err := s.store.Favorites(ctx, 0)
 	if err != nil {
 		return err
 	}
 	for _, f := range favs {
-		switch {
-		case !s.within(f.Path, from):
+		if !s.within(f.Path, from) {
 			continue
-		case to != "":
-			err = s.store.MoveFavorite(ctx, f.UserID, f.Path, to+below(f.Path, from))
-		default:
+		}
+		moved := ""
+		if to != "" {
+			moved = to + below(f.Path, from)
+		}
+		if moved != "" && s.mayRead(ctx, f.UserID, moved, f.IsDir) {
+			err = s.store.MoveFavorite(ctx, f.UserID, f.Path, moved)
+		} else {
 			err = s.store.DeleteFavorite(ctx, f.UserID, f.Path)
 		}
 		if err != nil && !errors.Is(err, ErrNotFound) {
@@ -55,4 +60,21 @@ func (s *Service) MoveFavorites(ctx context.Context, from, to string) error {
 		}
 	}
 	return nil
+}
+
+// mayRead reports whether the user userID may read the file or folder
+// (dir) at the URL path p, as their rules are now.
+func (s *Service) mayRead(ctx context.Context, userID int64, p string, dir bool) bool {
+	u, err := s.store.UserByID(ctx, userID)
+	if err != nil {
+		return false
+	}
+	rules, err := s.RulesFor(ctx, u)
+	if err != nil {
+		return false
+	}
+	if dir && p != "/" {
+		p += "/"
+	}
+	return rules.Allow(p, ActRead)
 }

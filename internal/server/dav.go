@@ -262,6 +262,9 @@ func (s *Server) davPropfind(c fiber.Ctx, urlPath string) error {
 			return fiber.ErrBadRequest
 		}
 	}
+	if req.Prop != nil && !davPropsFit(req.Prop.Names) {
+		return errTooManyProps
+	}
 	allow := s.visitorRules(c)
 	var res []davResource
 	f, info, realPath, err := s.lookup(urlPath, allow)
@@ -429,6 +432,27 @@ func propstat(b *bytes.Buffer, props, status string) {
 		return
 	}
 	b.WriteString("<D:propstat><D:prop>" + props + "</D:prop><D:status>HTTP/1.1 " + status + "</D:status></D:propstat>")
+}
+
+// maxDavProps and maxDavPropName bound the properties a request names, and
+// each name with its namespace, in bytes: answers repeat them, for every
+// entry listed.
+const maxDavProps, maxDavPropName = 64, 128
+
+var errTooManyProps = explain(fiber.ErrBadRequest, "Name up to 64 properties, each in up to 128 bytes with its namespace.")
+
+// davPropsFit reports whether the properties named in groups are within
+// maxDavProps and maxDavPropName.
+func davPropsFit(groups ...[]xmlName) bool {
+	n := 0
+	for _, g := range groups {
+		for _, p := range g {
+			if n++; n > maxDavProps || len(p.XMLName.Space)+len(p.XMLName.Local) > maxDavPropName {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // emptyElement writes an element named name, without content.
@@ -802,6 +826,13 @@ func (s *Server) davProppatch(c fiber.Ctx, urlPath string) error {
 	if err := xml.Unmarshal(data, &req); err != nil {
 		return fiber.ErrBadRequest
 	}
+	var names [][]xmlName
+	for _, g := range slices.Concat(req.Set, req.Remove) {
+		names = append(names, g.Prop.Props)
+	}
+	if !davPropsFit(names...) {
+		return errTooManyProps
+	}
 	may, isDir, realPath := true, false, ""
 	if !appleDouble(path.Base(urlPath)) {
 		f, info, real, err := s.lookup(urlPath, s.visitorRules(c))
@@ -893,8 +924,9 @@ const (
 	maxLockOwner   = 1 << 10
 )
 
-// maxUserLocks bounds the locks of one user.
-var maxUserLocks = 1000
+// maxUserLocks bounds the locks of one user, well under maxLocks: clients
+// lock the files they have open.
+var maxUserLocks = 100
 
 // errLockConflict refuses a lock that another one keeps out.
 var errLockConflict = errors.New("a conflicting lock is held")
@@ -936,14 +968,16 @@ func (s *Server) davLock(c fiber.Ctx, urlPath string) error {
 	if !create && !replace {
 		return s.deny(c)
 	}
-	exists := false
-	if f, _, _, err := s.lookup(urlPath, s.visitorRules(c)); err == nil {
+	exists, isDir := false, false
+	if f, info, _, err := s.lookup(urlPath, s.visitorRules(c)); err == nil {
 		_ = f.Close()
-		exists = true
+		exists, isDir = true, info.IsDir()
 	}
 	now := time.Now()
+	// A folder is locked alone: a lock of all in it would keep everyone
+	// from locking files there, even where its holder may not write.
 	l := &davLock{token: newLockToken(), path: urlPath, owner: owner, user: user, exclusive: req.Exclusive != nil,
-		deep: c.Get("Depth") != "0", timeout: timeout, expires: now.Add(timeout)}
+		deep: c.Get("Depth") != "0" && !isDir, timeout: timeout, expires: now.Add(timeout)}
 	shown, err := s.addLock(l, now)
 	if errors.Is(err, errLockConflict) {
 		return davError(c, fiber.StatusLocked, "no-conflicting-lock")

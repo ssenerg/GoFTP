@@ -328,7 +328,7 @@ func TestSharePassword(t *testing.T) {
 
 	resp, body := visitor.do(t, "GET", link+"/", "Accept", "text/html")
 	expectStatus(t, resp, http.StatusOK)
-	if !strings.Contains(body, "This link needs a password") || strings.Contains(body, "a.txt") {
+	if !strings.Contains(body, "This link needs a password") || strings.Contains(body, "a.txt") || strings.Contains(body, "Shared by") {
 		t.Errorf("no password asked: %s", body)
 	}
 	for _, p := range []string{"/a.txt", "/?zip", "/nope.txt"} {

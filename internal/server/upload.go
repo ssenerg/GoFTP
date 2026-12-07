@@ -613,21 +613,19 @@ func place(dir *os.Root, tmp, name string, replace bool, rights uploadRights) er
 
 // commit moves a finished temp file into place. Without replace, a hard
 // link makes "only if absent" atomic even against writers that ignore lock
-// files; without hard link support it falls back to check-then-rename.
+// files; without hard link support, a rename that does not replace does.
 func commit(dir *os.Root, tmp, name string, replace bool) error {
-	if !replace {
-		err := dir.Link(tmp, name)
-		switch {
-		case err == nil:
-			return nil
-		case errors.Is(err, fs.ErrExist):
-			return errExists
-		}
-		if _, err := dir.Lstat(name); err == nil {
-			return errExists
-		}
+	if replace {
+		return dir.Rename(tmp, name)
 	}
-	return dir.Rename(tmp, name)
+	err := dir.Link(tmp, name)
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, fs.ErrExist):
+		return errExists
+	}
+	return renameExclBetween(dir, tmp, dir, name)
 }
 
 func (s *Server) copyUpload(dst io.Writer, body io.Reader) (int64, error) {

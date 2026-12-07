@@ -358,7 +358,7 @@ func (s *Service) TwoFactorOf(ctx context.Context, u *User) (*TwoFactorState, er
 		return nil, err
 	}
 	st := &TwoFactorState{On: tf.Secret != nil, RecoveryCodes: tf.RecoveryCodes}
-	if tf.Pending != nil && tf.Secret == nil {
+	if tf.Pending != nil && tf.Secret == nil && pendingLive(tf) {
 		st.Pending = secretEncoding.EncodeToString(tf.Pending)
 	}
 	return st, nil
@@ -388,6 +388,13 @@ func (s *Service) StartTwoFactor(ctx context.Context, u *User, password string) 
 	return secretEncoding.EncodeToString(secret), nil
 }
 
+// pendingTTL bounds setting up two-factor sign-in: a secret left pending
+// would let a session stolen later finish the setup, with the secret shown
+// to it, and lock its user out.
+var pendingTTL = 15 * time.Minute
+
+func pendingLive(tf *TwoFactor) bool { return time.Since(tf.PendingSince) < pendingTTL }
+
 // ConfirmTwoFactor turns two-factor sign-in on for u, given a code of the
 // secret StartTwoFactor made (ErrWrongCode otherwise; ErrNotFound if none
 // is being set up). It returns their recovery codes, which are not kept,
@@ -399,7 +406,7 @@ func (s *Service) ConfirmTwoFactor(ctx context.Context, u *User, code string) ([
 		return nil, nil, err
 	case tf.Secret != nil:
 		return nil, nil, fmt.Errorf("%w: two-factor sign-in is on already", ErrInvalid)
-	case tf.Pending == nil:
+	case tf.Pending == nil || !pendingLive(tf):
 		return nil, nil, ErrNotFound
 	}
 	step, ok := matchTOTP(tf.Pending, strings.ReplaceAll(strings.TrimSpace(code), " ", ""), time.Now(), 0)

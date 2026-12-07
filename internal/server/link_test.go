@@ -184,21 +184,20 @@ func TestLinkLimits(t *testing.T) {
 	if !strings.Contains(body, "0 of 2 downloads<span class=\"faint\">, never opened") {
 		t.Errorf("fresh link: %s", body)
 	}
-	// Its page, previews, HEAD requests and parts from later on do not
-	// count.
-	for _, req := range [][]string{{"GET", "/"}, {"GET", "/a.txt?inline"}, {"HEAD", "/a.txt"}, {"GET", "/a.txt", "Range", "bytes=5-"}} {
-		resp, _ := anon.do(t, req[0], link+req[1], req[2:]...)
-		if resp.StatusCode >= 300 && resp.StatusCode != http.StatusUnsupportedMediaType {
-			t.Errorf("%v: %d", req, resp.StatusCode)
-		}
+	// Its page and HEAD requests do not count, and it shows nothing of
+	// the file that would not.
+	if _, body := anon.do(t, "GET", link+"/", "Accept", "text/html"); strings.Contains(body, "0123456789") {
+		t.Error("the page shows the file")
 	}
-	for i, want := range []int{200, 206, 410} {
-		headers := []string{}
-		if i == 1 {
-			headers = []string{"Range", "bytes=0-3"}
-		}
-		if resp, _ := anon.do(t, "GET", link+"/a.txt", headers...); resp.StatusCode != want {
-			t.Errorf("download %d: %d, want %d", i+1, resp.StatusCode, want)
+	if resp, _ := anon.do(t, "GET", link+"/a.txt?inline"); resp.StatusCode != http.StatusUnsupportedMediaType {
+		t.Errorf("shown in the browser: %d", resp.StatusCode)
+	}
+	expectStatus(t, respOf(anon.do(t, "HEAD", link+"/a.txt")), http.StatusOK)
+	// Each download is the whole file, a part asked for too, and counts.
+	for i, want := range []int{200, 200, 410} {
+		resp, body := anon.do(t, "GET", link+"/a.txt", "Range", "bytes=5-")
+		if resp.StatusCode != want || want == 200 && body != "0123456789" {
+			t.Errorf("download %d: %d %q, want %d", i+1, resp.StatusCode, body, want)
 		}
 	}
 	// Used up, nothing of it works, and it says why.

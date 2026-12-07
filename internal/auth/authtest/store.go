@@ -38,6 +38,7 @@ type pushSub struct {
 // twoFactor is what is kept of a user's two-factor sign-in.
 type twoFactor struct {
 	secret, pending []byte
+	pendingSince    time.Time
 	step            int64
 	codes           map[string]bool // recovery codes, by hash
 }
@@ -128,6 +129,11 @@ func (s *Store) SetPassword(_ context.Context, userID int64, passwordHash string
 	s.deleteApps(userID)
 	if mustChange {
 		s.deleteShares(userID)
+		for id, fs := range s.folders {
+			if fs.OwnerID == userID {
+				delete(s.folders, id)
+			}
+		}
 		s.deletePasskeys(userID)
 	}
 	return nil
@@ -232,7 +238,7 @@ func (s *Store) TwoFactor(_ context.Context, userID int64) (*auth.TwoFactor, err
 	if err != nil {
 		return nil, err
 	}
-	return &auth.TwoFactor{Secret: tf.secret, Pending: tf.pending, Step: tf.step, RecoveryCodes: len(tf.codes)}, nil
+	return &auth.TwoFactor{Secret: tf.secret, Pending: tf.pending, PendingSince: tf.pendingSince, Step: tf.step, RecoveryCodes: len(tf.codes)}, nil
 }
 
 func (s *Store) SetTwoFactorPending(_ context.Context, userID int64, secret []byte) error {
@@ -240,7 +246,7 @@ func (s *Store) SetTwoFactorPending(_ context.Context, userID int64, secret []by
 	defer s.mu.Unlock()
 	tf, err := s.factor(userID)
 	if err == nil {
-		tf.pending = secret
+		tf.pending, tf.pendingSince = secret, time.Now()
 	}
 	return err
 }

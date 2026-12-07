@@ -313,6 +313,12 @@ func TestMakeThumb(t *testing.T) {
 	if _, _, err := makeThumb(bytes.NewReader(jpegFrame(0xC0, 8000, 6000, 0x22, 0x11, 0x11))); err == errNoThumb || err == nil {
 		t.Errorf("large baseline JPEG: %v", err)
 	}
+	// Decoding stops when it takes too long.
+	defer func(d time.Duration) { thumbDecodeTime = d }(thumbDecodeTime)
+	thumbDecodeTime = -time.Second
+	if _, _, err := makeThumb(bytes.NewReader(testJPEG(t, 800, 600, 0))); err == nil {
+		t.Error("decoded after its time")
+	}
 	if _, _, err := makeThumb(bytes.NewReader(png(7680, 4320))); err == errNoThumb || err == nil {
 		t.Errorf("8K PNG: %v", err)
 	}

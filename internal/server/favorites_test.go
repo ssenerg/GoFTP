@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -96,5 +97,26 @@ func TestFavorites(t *testing.T) {
 	}
 	if body := favorites(); !strings.Contains(body, "You have no favorites.") {
 		t.Errorf("favorites left: %s", body)
+	}
+}
+
+// Favorites do not follow what moves where their user may not open it, as
+// they would show them where.
+func TestFavoritesStayOut(t *testing.T) {
+	ta := newTestAuth(t)
+	f := newFixtureWith(t, ta, withHomes)
+	dora := f.signedIn(ta.addUser(t, "dora", "user"))
+	erin := f.signedIn(ta.addUser(t, "erin", "user"))
+	f.write(t, "home/dora/docs/a.txt", "a")
+	id := grant(t, dora, "/home/dora/docs", "erin", "read")
+	expectStatus(t, respOf(post(t, erin, favoritesPath, "action=add&path=/home/dora/docs/a.txt")), http.StatusNoContent)
+	if resp, _ := post(t, dora, sharesPath, "action=ungrant&id="+strconv.FormatInt(id, 10)); resp.StatusCode >= 400 {
+		t.Fatalf("ungrant: %d", resp.StatusCode)
+	}
+	if resp, _ := post(t, dora, "/home/dora/", "rename=docs&to=secret"); resp.StatusCode >= 300 {
+		t.Fatalf("rename: %d", resp.StatusCode)
+	}
+	if _, body := erin.do(t, "GET", favoritesPath, "Accept", "text/html"); strings.Contains(body, "secret") || !strings.Contains(body, "You have no favorites.") {
+		t.Errorf("erin's favorites: %s", body)
 	}
 }

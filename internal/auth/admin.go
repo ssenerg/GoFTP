@@ -64,9 +64,9 @@ func (s *Service) user(ctx context.Context, username string) (*User, error) {
 	return u, err
 }
 
-// ResetPassword sets a new temporary password and ends the user's sessions
-// and share links: if the account was taken over, nothing made with it
-// keeps working.
+// ResetPassword sets a new temporary password and ends the user's sessions,
+// share links and folder shares: if the account was taken over, nothing
+// made with it keeps working.
 func (s *Service) ResetPassword(ctx context.Context, username string) (string, error) {
 	u, err := s.user(ctx, username)
 	if err != nil {

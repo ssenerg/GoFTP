@@ -156,13 +156,26 @@ type fileAt struct {
 	page  func(title string) page
 	allow allowFunc
 	use   func() error // counts a download through a share link, or refuses it
+	// limited is set for share links that allow only so many downloads:
+	// their files are only downloaded, whole, so that each download counts.
+	limited bool
 }
+
+var errLimitedLink = explain(fiber.ErrUnsupportedMediaType, "This link allows only so many downloads, so its files are not shown in the browser. Download it instead.")
 
 // serveFileAs serves the file f at urlPath, which really lives at realPath,
 // as the query asks: ?view shows it in a page of its own, ?inline in the
 // browser if it may be, ?thumb as a thumbnail. Otherwise it is downloaded.
 func (s *Server) serveFileAs(c fiber.Ctx, f *os.File, info fs.FileInfo, urlPath, realPath string, at fileAt) error {
 	q := c.Request().URI().QueryArgs()
+	if at.limited {
+		// A part, or the file shown in the browser, would not count.
+		c.Request().Header.Del(fiber.HeaderRange)
+		if q.Has("inline") {
+			_ = f.Close()
+			return errLimitedLink
+		}
+	}
 	switch {
 	case q.Has("view"):
 		return s.serveViewer(c, f, info, urlPath, realPath, at)
@@ -220,6 +233,9 @@ func (s *Server) serveViewer(c fiber.Ctx, f *os.File, info fs.FileInfo, urlPath,
 	name := path.Base(urlPath)
 	kind, text, cut := shownAs(f, info.Size(), name)
 	_ = f.Close()
+	if at.limited {
+		kind, text, cut = "", "", false
+	}
 	dirRel := path.Dir(at.rel)
 	href := escapePath(at.base + at.rel)
 	mod := info.ModTime().UTC()

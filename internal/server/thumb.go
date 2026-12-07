@@ -41,6 +41,23 @@ const (
 
 var errNoThumb = errors.New("no thumbnail for this file")
 
+// thumbDecodeTime bounds decoding an image: the size of a JPEG does not
+// bound how long it takes, as it may hold any number of scans.
+var thumbDecodeTime = 15 * time.Second
+
+// deadlineReader fails reads after end, which stops a decoder reading it.
+type deadlineReader struct {
+	r   io.Reader
+	end time.Time
+}
+
+func (d deadlineReader) Read(p []byte) (int, error) {
+	if time.Now().After(d.end) {
+		return 0, errNoThumb
+	}
+	return d.r.Read(p)
+}
+
 // thumbable reports whether a thumbnail can be made of a file whose content
 // sniffs as ctype.
 func thumbable(ctype string) bool {
@@ -133,7 +150,7 @@ func makeThumb(r io.ReadSeeker) ([]byte, string, error) {
 	if _, err := r.Seek(0, io.SeekStart); err != nil {
 		return nil, "", err
 	}
-	src, _, err := image.Decode(bufio.NewReader(r))
+	src, _, err := image.Decode(bufio.NewReader(deadlineReader{r, time.Now().Add(thumbDecodeTime)}))
 	if err != nil {
 		return nil, "", err
 	}
