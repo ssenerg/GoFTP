@@ -200,8 +200,9 @@ func (e *exactReader) Read(p []byte) (int, error) {
 // postForm stores the files of a multipart/form-data upload (the listing
 // page's form) in the directory at the request path. The replace field has
 // to come before the files. Existing files are only replaced when asked to.
-// Other forms create, delete and rename entries there (see manage), and
-// tus requests start resumable uploads (see createUpload).
+// Other forms create, delete and rename entries there (see manage), tus
+// requests start resumable uploads (see createUpload), and ?edit saves a
+// text file (see saveText).
 func (s *Server) postForm(c fiber.Ctx) error {
 	urlPath, _, err := cleanPath(c.Path())
 	if err != nil {
@@ -212,6 +213,9 @@ func (s *Server) postForm(c fiber.Ctx) error {
 	}
 	if c.Get("Tus-Resumable") != "" {
 		return s.createUpload(c, urlPath, nil, false)
+	}
+	if c.Request().URI().QueryArgs().Has("edit") {
+		return s.saveText(c, urlPath)
 	}
 	switch mediaType, _, _ := mime.ParseMediaType(c.Get(fiber.HeaderContentType)); mediaType {
 	case fiber.MIMEApplicationForm, fiber.MIMEApplicationJSON:

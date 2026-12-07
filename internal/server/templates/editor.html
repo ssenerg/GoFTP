@@ -1,0 +1,35 @@
+{{define "editor"}}{{template "head" .}}
+<body>
+{{template "topbar" .}}
+<main class="container">
+  <nav class="crumbs" aria-label="Folder path">
+    <a href="{{.Home}}"><svg class="i" aria-hidden="true"><use href="#i-home"/></svg><span hidden>Home</span></a>
+    {{- range .Crumbs}}
+    <span class="sep" aria-hidden="true">/</span><a href="{{.Href}}">{{.Name}}</a>
+    {{- end}}
+  </nav>
+  <form class="editor" method="post" action="{{.Action}}">
+    <div class="head">
+      <div>
+        <h1>{{.Name}}</h1>
+        <p class="summary">Editing · saves replace the file</p>
+      </div>
+      <div class="tools">
+        <a class="btn" href="{{.View}}">Cancel</a>
+        <button class="btn primary" type="submit"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg>Save</button>
+      </div>
+    </div>
+    {{with .Error}}<div class="alert error banner" role="alert"><svg class="i" aria-hidden="true"><use href="#i-alert"/></svg><span>{{.}}</span></div>{{end}}
+    <input type="hidden" name="version" value="{{.Version}}">
+    {{if .CRLF}}<input type="hidden" name="crlf" value="1">{{end}}
+    {{/* The newline after the tag is dropped by browsers, so one the text starts with stays. */ -}}
+    <textarea class="card text-edit" name="text" aria-label="Text of {{.Name}}" spellcheck="false" autocapitalize="off" autocomplete="off">
+{{.Text}}</textarea>
+  </form>
+</main>
+{{template "footer" .}}
+{{template "icons"}}
+{{script}}
+</body>
+</html>
+{{end}}

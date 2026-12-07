@@ -20,9 +20,11 @@
         {{with .Next}}<a class="btn" id="next" href="{{.Href}}" rel="next" title="{{.Name}}" aria-label="Next: {{.Name}}"><svg class="i" aria-hidden="true"><use href="#i-right"/></svg></a>{{else}}<span class="btn" aria-hidden="true"><svg class="i"><use href="#i-right"/></svg></span>{{end}}
       </span>
       {{end}}
+      {{with .Edit}}<a class="btn" href="{{.}}"><svg class="i" aria-hidden="true"><use href="#i-edit"/></svg>Edit</a>{{end}}
       <a class="btn primary" href="{{.Download}}" download><svg class="i" aria-hidden="true"><use href="#i-download"/></svg>Download</a>
     </div>
   </div>
+  {{if .Saved}}<div class="alert success banner" role="status"><svg class="i" aria-hidden="true"><use href="#i-check"/></svg><span>Saved.</span></div>{{end}}
   {{with .Next}}{{with .Src}}<link rel="prefetch" href="{{.}}" as="image">{{end}}{{end}}
   <div class="card stage{{if eq .Kind "pdf"}} stage-pdf{{else if eq .Kind "text"}} stage-text{{end}}" id="stage" data-folder="{{.Folder}}" data-kind="{{.Kind}}">
     {{if eq .Kind "image"}}<img src="{{.Src}}" alt="{{.Name}}">
