@@ -48,12 +48,22 @@ func (s *Server) handle(c fiber.Ctx) error {
 		defer f.Close()
 		return s.serveDir(c, f, urlPath, realPath, wantDir)
 	}
+	at := s.siteFile(c, urlPath, allow)
+	if c.Request().URI().QueryArgs().Has("edit") {
+		return s.serveEditor(c, f, info, urlPath, realPath, at)
+	}
+	return s.serveFileAs(c, f, info, urlPath, realPath, at)
+}
+
+// siteFile places the file at urlPath on the site, for a visitor with the
+// rules allow.
+func (s *Server) siteFile(c fiber.Ctx, urlPath string, allow allowFunc) fileAt {
 	at := fileAt{rel: urlPath, page: func(title string) page { return s.page(c, title) }, allow: allow}
 	// In their home, the path starts there.
 	if home := s.homeOf(userOf(c)); inHome(home, urlPath) != "" {
 		at.base, at.rel = home, inHome(home, urlPath)
 	}
-	return s.serveFileAs(c, f, info, urlPath, realPath, at)
+	return at
 }
 
 // lookup opens the folder or regular file at urlPath, if allow lets the

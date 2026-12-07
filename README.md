@@ -402,6 +402,16 @@ is trimmed back to three quarters of `cache.max_size` (512 MiB; `0` keeps
 none) by removing the least recently used. It may not be a folder that
 goftp serves.
 
+### Editing text files
+
+Text files of up to 256 KiB have an **Edit** button in the viewer for
+those who may replace them (the `overwrite` action), which opens them in
+a plain text box (`?edit`); Save (or Ctrl+S, ⌘S) replaces the file, as an
+upload would, within its home's quota. Lines keep their endings, LF or
+CR LF. If the file changed since it was opened, the editor says so and
+keeps your text: saving again replaces those changes. Not through share
+links. Scripts can send the form too, or simply PUT the file.
+
 ## Deleting, moving and copying
 
 The ⋯ menu of an entry offers what the visitor may do with it: Rename,

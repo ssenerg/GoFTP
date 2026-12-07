@@ -207,6 +207,25 @@
     }).catch(() => {});
   }
 
+  // The editor: Ctrl or Cmd+S saves, and leaving with changes unsaved asks
+  // first.
+  const editor = $("form.editor");
+  if (editor) {
+    const text = editor.elements.text;
+    const start = text.value;
+    let saving = false;
+    editor.addEventListener("submit", () => { saving = true; });
+    addEventListener("beforeunload", e => {
+      if (!saving && text.value !== start) e.preventDefault();
+    });
+    editor.addEventListener("keydown", e => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        editor.requestSubmit();
+      }
+    });
+  }
+
   // Times in the visitor's time zone.
   const when = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
   for (const t of $$("time[datetime]")) {

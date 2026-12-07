@@ -285,15 +285,20 @@ func (s *Server) readFormValues(c fiber.Ctx) (url.Values, bool, error) {
 
 // readSmallBody reads a body of up to maxFormSize, such as a form.
 func (s *Server) readSmallBody(c fiber.Ctx) ([]byte, error) {
+	return s.readBodyUpTo(c, maxFormSize)
+}
+
+// readBodyUpTo reads a body of up to limit bytes.
+func (s *Server) readBodyUpTo(c fiber.Ctx, limit int) ([]byte, error) {
 	body := s.requestBody(c)
 	// Unlike an upload, a form has to arrive within one read timeout, so a
 	// client trickling it cannot hold the connection.
 	body.deadline = time.Now().Add(body.timeout)
-	data, err := io.ReadAll(io.LimitReader(body, maxFormSize+1))
+	data, err := io.ReadAll(io.LimitReader(body, int64(limit)+1))
 	if err != nil {
 		return nil, s.uploadError(body, err)
 	}
-	if len(data) > maxFormSize {
+	if len(data) > limit {
 		return nil, fiber.ErrRequestEntityTooLarge
 	}
 	s.finishBody(c, body)

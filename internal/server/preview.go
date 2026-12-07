@@ -165,7 +165,7 @@ func (s *Server) serveFileAs(c fiber.Ctx, f *os.File, info fs.FileInfo, urlPath,
 	q := c.Request().URI().QueryArgs()
 	switch {
 	case q.Has("view"):
-		return s.serveViewer(c, f, info, urlPath, at)
+		return s.serveViewer(c, f, info, urlPath, realPath, at)
 	case q.Has("inline"):
 		return s.serveInline(c, f, info, path.Base(urlPath))
 	case q.Has("thumb"):
@@ -205,6 +205,8 @@ type viewerPage struct {
 	ModISO     string
 	Position   string // e.g. "3 of 12"
 	Prev, Next *viewerLink
+	Edit       string // the editor, for text the visitor may change
+	Saved      bool   // set right after the editor saved it
 }
 
 // viewerLink leads to another file of the folder in the viewer; Src is the
@@ -214,7 +216,7 @@ type viewerLink struct{ Name, Href, Src string }
 // serveViewer shows the file f at urlPath in a page of its own, with links
 // to the previous and next files of its folder that can be shown too, in
 // the order the folder was listed in (?sort and ?order).
-func (s *Server) serveViewer(c fiber.Ctx, f *os.File, info fs.FileInfo, urlPath string, at fileAt) error {
+func (s *Server) serveViewer(c fiber.Ctx, f *os.File, info fs.FileInfo, urlPath, realPath string, at fileAt) error {
 	name := path.Base(urlPath)
 	kind, text, cut := shownAs(f, info.Size(), name)
 	_ = f.Close()
@@ -225,6 +227,15 @@ func (s *Server) serveViewer(c fiber.Ctx, f *os.File, info fs.FileInfo, urlPath 
 		page: at.page(name), Home: at.base + "/", Crumbs: crumbs(at.base, dirRel), Name: name, Src: href + "?inline",
 		Download: href, Folder: escapePath(at.base + object(dirRel, true)), Size: formatSize(info.Size()),
 		ModTime: shownTime(mod), ModISO: isoTime(mod), Kind: kind, Text: text, TextCut: cut,
+		Saved: c.Request().URI().QueryArgs().Has("saved"),
+	}
+	// Not through share links: their visitors see what was shared, as it is.
+	if kind == "text" && !cut && at.use == nil {
+		if _, replace, err := uploadRightsAtOf(at.allow, urlPath, realPath); err != nil {
+			return err
+		} else if replace {
+			v.Edit = href + "?edit"
+		}
 	}
 	col, desc := sortOrder(c)
 	if q := sortQuery(col, desc); q != "" {
