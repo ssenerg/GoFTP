@@ -338,15 +338,17 @@ func TestFolderShareExpiry(t *testing.T) {
 			t.Errorf("no end: %+v, %v", shares, err)
 		}
 
-		// Once it ends, it is gone, though kept until purged.
-		old, err := svc.ShareFolder(ctx, dora, "/home/dora/old", "erin", true, 50*time.Millisecond)
+		// Once it ends, it is gone, though kept until purged. It lasts long
+		// enough to be read first on a slow machine, with -race.
+		const life = time.Second
+		old, err := svc.ShareFolder(ctx, dora, "/home/dora/old", "erin", true, life)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if !reads("/home/dora/old/a.txt") {
 			t.Error("not shared before it ends")
 		}
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(life + 100*time.Millisecond)
 		if reads("/home/dora/old/a.txt") {
 			t.Error("shared after it ended")
 		}
