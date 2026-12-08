@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -419,5 +420,97 @@ func TestLinkFollowsItsEntry(t *testing.T) {
 		if sh, err := f.auth.svc.ShareByID(t.Context(), int64(info["id"].(float64))); !errors.Is(err, auth.ErrNotFound) {
 			t.Errorf("a link left: %+v, %v", sh, err)
 		}
+	}
+}
+
+// Links can work from some addresses only: IPs and CIDR ranges.
+func TestLinkIPs(t *testing.T) {
+	f := newFixture(t, func(c *config.Config) {
+		c.Server.ProxyHeader = "X-Forwarded-For"
+		c.Server.TrustedProxies = []string{"0.0.0.0"}
+	})
+	f.write(t, "a.txt", "alpha")
+	f.write(t, "inbox/old.txt", "old")
+	admin := f.as("admin")
+	anon := f.as("")
+
+	// Blank fields are skipped, and IPv4 written as IPv6 is IPv4.
+	link, info := createLink(t, admin, url.Values{"path": {"/a.txt"}, "password": {"password1"},
+		"ip": {" 10.0.0.0/8", "", "::ffff:203.0.113.7", "2001:db8::/32"}})
+	if got := fmt.Sprint(info["allowed_ips"]); got != "[10.0.0.0/8 203.0.113.7 2001:db8::/32]" {
+		t.Errorf("created %v", info)
+	}
+	if _, body := admin.do(t, "GET", sharesPath, "Accept", "text/html"); !strings.Contains(body, "Only from 10.0.0.0/8, 203.0.113.7, 2001:db8::/32") {
+		t.Errorf("links page: %s", body)
+	}
+	for ip, want := range map[string]int{"10.1.2.3": 200, "203.0.113.7": 200, "2001:db8::5": 200, "203.0.113.8": 403, "2001:db9::1": 403, "": 403} {
+		headers := []string{"Accept", "text/html"}
+		if ip != "" {
+			headers = append(headers, "X-Forwarded-For", ip)
+		}
+		resp, body := anon.do(t, "GET", link+"/", headers...)
+		if resp.StatusCode != want {
+			t.Errorf("from %q: %d", ip, resp.StatusCode)
+		}
+		// Elsewhere, not even its password is asked for.
+		if want == 403 && (!strings.Contains(body, "does not work from your network") || strings.Contains(body, `name="password"`) || strings.Contains(body, "Shared by")) {
+			t.Errorf("from %q: %s", ip, body)
+		}
+	}
+	r, k, v := formBody("password", "password1")
+	expectStatus(t, respOf(anon.send(t, "POST", link+"/", r, k, v, "X-Forwarded-For", "198.51.100.1")), http.StatusForbidden)
+	if e := f.logs.entries("share refused: address not allowed"); len(e) != 4 || e[0]["ip"] == "" {
+		t.Errorf("refusals logged: %v", e)
+	}
+	// API clients may send them as a JSON array.
+	resp, body := admin.send(t, "POST", sharesPath, strings.NewReader(`{"action":"create","path":"/a.txt","expires":"1h","ip":["192.0.2.1","192.0.2.0/25"]}`),
+		"Content-Type", "application/json")
+	if resp.StatusCode != http.StatusCreated || !strings.Contains(body, `"allowed_ips":["192.0.2.1","192.0.2.0/25"]`) {
+		t.Errorf("JSON: %d %s", resp.StatusCode, body)
+	}
+
+	many := make([]string, auth.MaxShareIPs+1)
+	for i := range many {
+		many[i] = fmt.Sprintf("10.0.0.%d", i)
+	}
+	for _, tc := range []struct {
+		ips  []string
+		want string
+	}{
+		{[]string{"nope"}, "nope is not an IP address"},
+		{[]string{"10.0.0.0/33"}, "is not an IP address"},
+		{[]string{"010.0.0.1"}, "is not an IP address"},
+		{[]string{"fe80::1%eth0"}, "is not an IP address"},
+		{[]string{"10.0.0.0/8/8"}, "is not an IP address"},
+		{[]string{"1.2.3.4", " 1.2.3.4"}, "1.2.3.4 is listed twice."},
+		{[]string{"10.0.0.0/8", "10.9.9.9/8"}, "10.9.9.9/8 is the same as 10.0.0.0/8"},
+		{[]string{"1.2.3.4", "::ffff:1.2.3.4"}, "::ffff:1.2.3.4 is the same as 1.2.3.4"},
+		{many, "at most 32 addresses or ranges"},
+	} {
+		form := url.Values{"action": {"create"}, "path": {"/a.txt"}, "expires": {"1h"}, "ip": tc.ips}
+		resp, body := admin.send(t, "POST", sharesPath, strings.NewReader(form.Encode()), "Content-Type", formType)
+		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(body, tc.want) {
+			t.Errorf("%q: %d %s", tc.ips, resp.StatusCode, body)
+		}
+	}
+
+	// Upload links take files from there only, also when an upload goes on.
+	box, _ := createLink(t, admin, url.Values{"path": {"/inbox"}, "kind": {"upload"}, "ip": {"192.0.2.0/24"}})
+	start := func(name, ip string) *http.Response {
+		resp, _ := tus(t, anon, "POST", box+"/", "", "Upload-Length", "3", "Upload-Metadata", metadata(name), "X-Forwarded-For", ip)
+		return resp
+	}
+	expectStatus(t, start("c.txt", "198.51.100.1"), http.StatusForbidden)
+	resp = start("b.txt", "192.0.2.10")
+	expectStatus(t, resp, http.StatusCreated)
+	loc := strings.TrimPrefix(resp.Header.Get("Location"), "http://example.com")
+	patch := func(ip string) *http.Response {
+		resp, _ := tus(t, anon, "PATCH", loc, "abc", "Upload-Offset", "0", "Content-Type", "application/offset+octet-stream", "X-Forwarded-For", ip)
+		return resp
+	}
+	expectStatus(t, patch("198.51.100.1"), http.StatusForbidden)
+	expectStatus(t, patch("192.0.2.11"), http.StatusNoContent)
+	if readFile(t, f.dir, "inbox/b.txt") != "abc" {
+		t.Error("upload not stored")
 	}
 }

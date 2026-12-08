@@ -410,6 +410,11 @@
   .share-row select, .share-kind select { height: 38px; width: 100%; }
   .share-limits { align-items: end; }
   .share-limit input, .share-size input { width: 100%; }
+  .share-ips { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin: 0; padding: 0; border: 0; }
+  .share-ips legend { margin-bottom: 6px; padding: 0; font-size: 13px; font-weight: 600; color: var(--muted); }
+  .share-ip { display: flex; align-items: center; gap: 6px; }
+  .share-ip input { flex: 1; min-width: 0; }
+  .share-ip .icon-btn { flex: none; }
   .share-card.dropbox { align-items: stretch; }
   .dropbox > .share-icon { align-self: center; }
   .dropbox .upload, .dropbox .transfers { margin: 8px 0 0; text-align: left; }
@@ -851,6 +856,7 @@
   <symbol id="i-left" viewBox="0 0 24 24"><path d="m14.5 6-6 6 6 6"/></symbol>
   <symbol id="i-right" viewBox="0 0 24 24"><path d="m9.5 6 6 6-6 6"/></symbol>
   <symbol id="i-x" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11m0-11-11 11"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
   <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 14a4.5 4.5 0 0 0 6.4 0l3.2-3.2a4.5 4.5 0 0 0-6.4-6.4l-1.1 1.1"/><path d="M14 10a4.5 4.5 0 0 0-6.4 0l-3.2 3.2a4.5 4.5 0 0 0 6.4 6.4l1.1-1.1"/></symbol>
   <symbol id="i-lock" viewBox="0 0 24 24"><rect x="4.5" y="10.5" width="15" height="10.5" rx="2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></symbol>
   <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v12m-5-5 5 5 5-5"/><path d="M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></symbol>

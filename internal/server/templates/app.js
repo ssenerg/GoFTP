@@ -398,9 +398,77 @@
     409: "You have too many links. Revoke some under Shared links first.",
     503: "The server is busy. Try again in a moment.",
   };
+  // ipKey writes the IP address or CIDR range s one way, so that the same
+  // one written twice is found: "" for none, null if s is neither. The
+  // server checks them again, and also finds ranges that differ only in
+  // the bits past their length.
+  const ipKey = s => {
+    s = s.trim();
+    if (!s) return "";
+    const [addr, bits, extra] = s.split("/");
+    let host = addr;
+    let max = 32;
+    if (extra !== undefined) return null;
+    if (!/^((25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/.test(addr)) {
+      if (!/^[0-9a-f:.]+$/i.test(addr) || !addr.includes(":")) return null;
+      try {
+        host = new URL(`http://[${addr}]/`).hostname;
+      } catch {
+        return null;
+      }
+      max = 128;
+    }
+    if (bits === undefined) return `${host}/${max}`;
+    if (!/^(0|[1-9]\d{0,2})$/.test(bits) || +bits > max) return null;
+    return `${host}/${bits}`;
+  };
+
   const shareForm = (form, name) => {
     const error = $(".popover-error", form);
     const submit = $("button[type=submit]", form);
+    // The addresses the link works from: one field each, checked as typed.
+    const ips = $(".share-ips", form);
+    const add = $(".share-ip-add", form);
+    const checkIPs = () => {
+      const seen = new Set();
+      for (const input of $$("input[name=ip]", form)) {
+        const key = ipKey(input.value);
+        let problem = "";
+        if (key === null) problem = "Write an IP address, such as 203.0.113.7, or a range, such as 10.0.0.0/8.";
+        else if (key && seen.has(key)) problem = "This one is listed already.";
+        if (key) seen.add(key);
+        input.setCustomValidity(problem);
+      }
+    };
+    ips.addEventListener("input", checkIPs);
+    add.hidden = false;
+    add.addEventListener("click", () => {
+      const row = document.createElement("div");
+      row.className = "share-ip";
+      const input = $("input[name=ip]", form).cloneNode();
+      input.value = "";
+      input.placeholder = "Another IP or range";
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "icon-btn";
+      remove.title = "Remove";
+      remove.setAttribute("aria-label", "Remove this IP address or range");
+      remove.append(icon("x"));
+      remove.addEventListener("click", e => {
+        // Once the row is gone, the popover would take this click for
+        // one outside it, and close.
+        e.stopPropagation();
+        row.remove();
+        add.hidden = false;
+        add.focus();
+        checkIPs();
+      });
+      row.append(input, remove);
+      ips.append(row);
+      // As many as the server takes.
+      add.hidden = $$(".share-ip", form).length >= 32;
+      input.focus();
+    });
     // What a use is depends on what the link lets people do.
     const noun = $(".share-noun", form);
     const size = $(".share-size", form);
@@ -416,6 +484,7 @@
       submit.disabled = true;
       let status = 0;
       let link = null;
+      let detail = "";
       try {
         // Not form.action: the form's field named "action" hides it.
         const resp = await fetch(form.getAttribute("action"), {
@@ -425,18 +494,20 @@
         });
         status = resp.status;
         if (status === 201) link = await resp.json();
+        else detail = await detailOf(resp);
       } catch {
         link = null;
       }
       submit.disabled = false;
       if (!link) {
-        error.textContent = shareFailed[status] || `The link could not be created (error ${status}).`;
+        error.textContent = detail || shareFailed[status] || `The link could not be created (error ${status}).`;
         error.hidden = false;
         return;
       }
       const password = form.elements.password.value !== "";
       let limit = link.max_uses ? `, for ${link.max_uses} ${link.upload ? "files" : "downloads"} at most` : "";
       if (link.max_size) limit += `, up to ${link.max_size} in all`;
+      if (link.allowed_ips?.length) limit += `, only from ${link.allowed_ips.join(", ")}`;
       const title = document.createElement("p");
       title.className = "form-title";
       title.append(icon("check"), "Link created");

@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"errors"
+	"net/netip"
 	"net/url"
 	"slices"
 	"strconv"
@@ -368,6 +369,26 @@ func TestPgShareLimit(t *testing.T) {
 	var n int
 	if err := pool.QueryRow(ctx, "SELECT count(*) FROM shares").Scan(&n); err != nil || n != auth.MaxShares {
 		t.Errorf("%d links after purging, want %d: %v", n, auth.MaxShares, err)
+	}
+}
+
+// A link keeps the addresses it works from, or none.
+func TestPgShareIPs(t *testing.T) {
+	pool, _ := dbtest.Open(t)
+	st := auth.NewPgStore(pool)
+	ctx := context.Background()
+	id, err := st.CreateUser(ctx, "ann", "hash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ips := range [][]netip.Prefix{nil, {netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("2001:db8::1/128")}} {
+		h := tokenHash()
+		if err := st.CreateShare(ctx, h, &auth.Share{Path: "/f", CreatedBy: id, ExpiresAt: time.Now().Add(time.Hour), AllowedIPs: ips}); err != nil {
+			t.Fatal(err)
+		}
+		if sh, err := st.ShareByToken(ctx, h); err != nil || !slices.Equal(sh.AllowedIPs, ips) {
+			t.Errorf("stored %v, read %+v: %v", ips, sh, err)
+		}
 	}
 }
 

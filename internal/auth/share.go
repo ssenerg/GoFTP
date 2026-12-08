@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -23,6 +24,9 @@ const (
 // MaxShareUses bounds the uses a link may be limited to.
 const MaxShareUses = 1_000_000
 
+// MaxShareIPs bounds the addresses and ranges a link may be limited to.
+const MaxShareIPs = 32
+
 // ShareOptions describe a new link.
 type ShareOptions struct {
 	TTL      time.Duration // how long it works
@@ -34,6 +38,9 @@ type ShareOptions struct {
 	// MaxBytes is how much may be sent through an upload link; 0 for no
 	// limit.
 	MaxBytes int64
+	// AllowedIPs are the addresses and ranges it works from, at most
+	// MaxShareIPs; none for anywhere.
+	AllowedIPs []netip.Prefix
 }
 
 // CreateShare creates a link to the file or folder at path for u, and
@@ -48,8 +55,11 @@ func (s *Service) CreateShare(ctx context.Context, u *User, path string, isDir b
 	if opts.MaxBytes < 0 || opts.MaxBytes > 0 && !opts.Upload {
 		return "", nil, fmt.Errorf("%w: only upload links take a size", ErrInvalid)
 	}
+	if len(opts.AllowedIPs) > MaxShareIPs {
+		return "", nil, fmt.Errorf("%w: a link may be limited to at most %d addresses or ranges", ErrInvalid, MaxShareIPs)
+	}
 	sh := &Share{Path: path, IsDir: isDir, Upload: opts.Upload, MaxUses: opts.MaxUses, MaxBytes: opts.MaxBytes,
-		CreatedBy: u.ID, Creator: u.Username, ExpiresAt: time.Now().Add(opts.TTL)}
+		AllowedIPs: opts.AllowedIPs, CreatedBy: u.ID, Creator: u.Username, ExpiresAt: time.Now().Add(opts.TTL)}
 	if password := opts.Password; password != "" {
 		switch {
 		case utf8.RuneCountInString(password) < MinSharePasswordLength:

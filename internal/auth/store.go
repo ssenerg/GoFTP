@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"time"
 )
 
@@ -60,18 +61,39 @@ type Share struct {
 	Uses    int
 	// MaxBytes is how much may be sent through an upload link, 0 for no
 	// limit; Bytes how much was, or is being.
-	MaxBytes  int64
-	Bytes     int64
-	CreatedBy int64
-	Creator   string // the username of CreatedBy
-	CreatedAt time.Time
-	ExpiresAt time.Time
+	MaxBytes int64
+	Bytes    int64
+	// AllowedIPs are the addresses and ranges it may be used from; empty
+	// for anywhere.
+	AllowedIPs []netip.Prefix
+	CreatedBy  int64
+	Creator    string // the username of CreatedBy
+	CreatedAt  time.Time
+	ExpiresAt  time.Time
 	// LastUsedAt is when it was last opened or used; zero if never.
 	LastUsedAt time.Time
 }
 
 // UsedUp reports whether the link was used as often as it may be.
 func (sh *Share) UsedUp() bool { return sh.MaxUses > 0 && sh.Uses >= sh.MaxUses }
+
+// AllowsIP reports whether the link may be used from the address ip.
+func (sh *Share) AllowsIP(ip string) bool {
+	if len(sh.AllowedIPs) == 0 {
+		return true
+	}
+	addr, err := netip.ParseAddr(ip)
+	if err != nil {
+		return false
+	}
+	addr = addr.Unmap().WithZone("")
+	for _, p := range sh.AllowedIPs {
+		if p.Contains(addr) {
+			return true
+		}
+	}
+	return false
+}
 
 // Upload is an unfinished resumable upload: Length bytes for the file Name
 // in the folder Dir, of which the hidden file Temp next to it holds what

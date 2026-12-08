@@ -3,6 +3,7 @@ package auth_test
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"strings"
 	"testing"
 	"time"
@@ -342,4 +343,20 @@ func TestHomeQuota(t *testing.T) {
 			t.Errorf("nobody: %v", err)
 		}
 	})
+}
+
+func TestShareAllowsIP(t *testing.T) {
+	anywhere := &auth.Share{}
+	if !anywhere.AllowsIP("198.51.100.1") || !anywhere.AllowsIP("") {
+		t.Error("a link without addresses works from anywhere")
+	}
+	sh := &auth.Share{AllowedIPs: []netip.Prefix{netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("2001:db8::1/128")}}
+	for ip, want := range map[string]bool{
+		"10.1.2.3": true, "::ffff:10.1.2.3": true, "2001:db8::1": true, "fe80::1%eth0": false,
+		"11.0.0.1": false, "2001:db8::2": false, "": false, "nonsense": false,
+	} {
+		if got := sh.AllowsIP(ip); got != want {
+			t.Errorf("AllowsIP(%q) = %v", ip, got)
+		}
+	}
 }
