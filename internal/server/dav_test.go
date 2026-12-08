@@ -655,15 +655,23 @@ func TestDavLocks(t *testing.T) {
 		!strings.Contains(body, "mailto:me@example.com") {
 		t.Errorf("locked: %s %s", token, body)
 	}
-	for _, tc := range []struct{ uri, scope, depth string }{
-		{"/.dav/docs/a.txt", "exclusive", "0"},
-		{"/.dav/docs/a.txt", "shared", "0"},
-		{"/.dav/docs/", "exclusive", "infinity"}, // the folder, with the file in it
-	} {
-		if resp, body := lock(dav, tc.uri, tc.scope, tc.depth); resp.StatusCode != http.StatusLocked || !strings.Contains(body, "no-conflicting-lock") {
-			t.Errorf("%s lock of %s: %d %s", tc.scope, tc.uri, resp.StatusCode, body)
+	for _, scope := range []string{"exclusive", "shared"} {
+		if resp, body := lock(dav, "/.dav/docs/a.txt", scope, "0"); resp.StatusCode != http.StatusLocked || !strings.Contains(body, "no-conflicting-lock") {
+			t.Errorf("%s lock: %d %s", scope, resp.StatusCode, body)
 		}
 	}
+	// A folder is locked alone, so its lock keeps nobody from locking the
+	// files in it.
+	resp, body = lock(dav, "/.dav/docs/", "exclusive", "infinity")
+	if resp.StatusCode != http.StatusOK || !strings.Contains(body, "<D:depth>0</D:depth>") {
+		t.Errorf("folder lock: %d %s", resp.StatusCode, body)
+	}
+	folderLock := resp.Header.Get("Lock-Token")
+	f.write(t, "docs/b.txt", "b")
+	if resp, _ := lock(davAs(t, f, userOfRole("admin")), "/.dav/docs/b.txt", "exclusive", "0"); resp.StatusCode != http.StatusOK {
+		t.Errorf("a file in a locked folder: %d", resp.StatusCode)
+	}
+	expectStatus(t, respOf(dav.do(t, "UNLOCK", "/.dav/docs/", "Lock-Token", folderLock)), http.StatusNoContent)
 	e := dav.propfind(t, "/.dav/docs/a.txt", "0", `<D:propfind xmlns:D="DAV:"><D:prop><D:lockdiscovery/></D:prop></D:propfind>`)
 	if locks := e["/.dav/docs/a.txt"][200].Locks; !slices.Equal(locks, []string{token}) {
 		t.Errorf("lockdiscovery: %v", locks)
@@ -1222,5 +1230,32 @@ func TestDavResumable(t *testing.T) {
 	expectStatus(t, patchAt(t, admin, loc, 0, "m"), http.StatusNoContent)
 	if !mtimeOf(t, filepath.Join(f.dir, "m.txt")).Equal(time.Unix(1600000000, 0)) {
 		t.Error("the site's upload lost its time")
+	}
+}
+
+// Requests name only so many properties, with short names: answers repeat
+// each, for every entry listed.
+func TestDavPropLimits(t *testing.T) {
+	f, dav := newDavFixture(t)
+	f.write(t, "docs/a.txt", "a")
+	props := func(n int, space string) string {
+		return `<D:prop xmlns:z="` + space + `">` + strings.Repeat("<z:a/>", n) + `</D:prop>`
+	}
+	ok, long := "urn:x", "urn:"+strings.Repeat("x", maxDavPropName)
+	for _, tc := range []struct {
+		method, body string
+		want         int
+	}{
+		{"PROPFIND", `<D:propfind xmlns:D="DAV:">` + props(maxDavProps, ok) + `</D:propfind>`, http.StatusMultiStatus},
+		{"PROPFIND", `<D:propfind xmlns:D="DAV:">` + props(maxDavProps+1, ok) + `</D:propfind>`, http.StatusBadRequest},
+		{"PROPFIND", `<D:propfind xmlns:D="DAV:">` + props(1, long) + `</D:propfind>`, http.StatusBadRequest},
+		{"PROPPATCH", `<D:propertyupdate xmlns:D="DAV:"><D:set>` + props(maxDavProps/2, ok) + `</D:set><D:remove>` +
+			props(maxDavProps/2+1, ok) + `</D:remove></D:propertyupdate>`, http.StatusBadRequest},
+		{"PROPPATCH", `<D:propertyupdate xmlns:D="DAV:"><D:set>` + props(1, long) + `</D:set></D:propertyupdate>`, http.StatusBadRequest},
+	} {
+		resp, _ := dav.send(t, tc.method, "/.dav/docs/a.txt", strings.NewReader(tc.body), "Depth", "0", "Content-Type", "application/xml")
+		if resp.StatusCode != tc.want {
+			t.Errorf("%s of %d bytes: %d, want %d", tc.method, len(tc.body), resp.StatusCode, tc.want)
+		}
 	}
 }

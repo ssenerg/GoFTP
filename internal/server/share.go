@@ -129,10 +129,14 @@ func (s *Server) shared(c fiber.Ctx) error {
 				_ = f.Close()
 				return s.redirect(c, view.Root)
 			}
-			return s.serveFileAs(c, f, info, sh.Path, realPath, fileAt{base: view.base, rel: rel, allow: allow, use: s.linkUse(c, sh)})
+			return s.serveFileAs(c, f, info, sh.Path, realPath, fileAt{base: view.base, rel: rel, allow: allow, use: s.linkUse(c, sh), limited: sh.MaxUses > 0})
 		case "/":
 			preview, text, cut := shownAs(f, info.Size(), name)
 			_ = f.Close()
+			if sh.MaxUses > 0 {
+				// Only downloads count.
+				preview, text, cut = "", "", false
+			}
 			href := escapePath(view.base + "/" + name)
 			return s.render(c, fiber.StatusOK, "share", sharePage{page: s.sharePage(c, view, name), File: &shareFile{
 				Name: name, Kind: kindOf(name), Size: formatSize(info.Size()),
@@ -155,7 +159,7 @@ func (s *Server) shared(c fiber.Ctx) error {
 		// The file is closed once it is sent.
 		return s.serveFileAs(c, f, info, urlPath, realPath, fileAt{
 			base: view.base, rel: rel, page: func(title string) page { return s.sharePage(c, view, title) }, allow: allow,
-			use: s.linkUse(c, sh),
+			use: s.linkUse(c, sh), limited: sh.MaxUses > 0,
 		})
 	}
 	defer f.Close()
@@ -399,7 +403,10 @@ func (s *Server) askPassword(c fiber.Ctx, view *shareView, failure string, statu
 		}
 		return sendMessage(c, status, failure)
 	}
-	return s.render(c, status, "share", sharePage{page: s.sharePage(c, view, "Password needed"), Locked: true, Error: failure})
+	// Nothing about the link until then, not even whose it is.
+	locked := *view
+	locked.By = ""
+	return s.render(c, status, "share", sharePage{page: s.sharePage(c, &locked, "Password needed"), Locked: true, Error: failure})
 }
 
 // unlockShare checks the password of a link, and on success gives the

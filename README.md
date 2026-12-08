@@ -113,7 +113,8 @@ codes once, each of which works once instead of a code, for a lost phone;
 new ones replace them, given the password. Codes are TOTP (RFC 6238: 6
 digits, 30 seconds, SHA-1, as apps expect), accepted 30 seconds early or
 late, and none works twice. Setting it up and turning it off take the
-password too, so that a stolen session cannot lock its user out. Wrong
+password too, so that a stolen session cannot lock its user out; a setup
+not finished within 15 minutes has to start again. Wrong
 codes count against the client's sign-in budget, and against the user's
 wherever they come from: after 5 in a row, the next waits a minute, then
 twice as long after each wrong one, up to a day, until one is right. A
@@ -229,7 +230,8 @@ the owner stops it or for a day, a week, a month or 3 months. Sharing it
 with them again changes how and for how long; nested folders shared both
 ways give the more of the two. It is listed under **Shared** on both sides, where its
 owner can stop sharing it and its user can leave it, and a superadmin can
-end any share without seeing where it is. Users find what is shared with
+end any share without seeing where it is. A new temporary password for the
+owner ends their shares, as after a break-in. Users find what is shared with
 them under **Shared**, and over WebDAV on the way to it through `/home/`,
 with nothing else of the owner's home.
 
@@ -473,8 +475,9 @@ curl -H "Authorization: Bearer $TOKEN" -H "Accept: application/json" "https://ho
 Signed-in users star files and folders from their ⋯ menu (**Add to
 favorites**), and find them again under **Favorites** in the top bar
 (`/.favorites/`); starred entries are marked in listings. Favorites follow
-what they lead to when it is moved or renamed, go when it is deleted, and
-show as *gone* when it is no longer there or no longer theirs to open.
+what they lead to when it is moved or renamed, go when it is deleted or
+moved where their user may not open it, and show as *gone* when it is no
+longer there or no longer theirs to open.
 Each user may have up to 200.
 
 ## Share links
@@ -491,9 +494,9 @@ box: its page takes files, resumably, and shows nothing of what is in the
 folder. A name that is taken gets a number (`report (2).pdf`), so senders
 learn nothing of what is there. It works while its creator may add files
 there and share the folder. A link can also stop after a number of
-downloads (anything that sends a file's first byte, or a zip; showing it
-in the browser, its page or its thumbnail does not count, nor resuming a
-download further on), or for upload links of files sent (one that fails
+downloads (each file sent, whole, or a zip: such a link shows no file in
+the browser and does not resume downloads, as those would not count; its
+page and thumbnails do not count), or for upload links of files sent (one that fails
 or is cancelled gives its use back). Upload links can also take a limited
 size in all (`max_size`, e.g. `2GiB`); a resumable upload counts its whole
 length when it starts, so one that does not fit is refused before it is
@@ -516,7 +519,7 @@ its place; a file uploaded again keeps its links. **Shared**, next to
 **Files** in the top bar, lists your
 links, and for superadmins everyone's, with how often each was used and
 when it was last opened, to revoke them. Deleting a user, or giving them a
-new temporary password, ends their links too. Scripts:
+new temporary password, ends their links and folder shares too. Scripts:
 
 ```sh
 curl -H "Authorization: Bearer $TOKEN" -d action=create -d path=/docs/report.pdf -d expires=7d https://host/.shares/

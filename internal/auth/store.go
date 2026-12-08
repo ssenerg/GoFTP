@@ -29,10 +29,11 @@ type User struct {
 
 // TwoFactor is what is stored of a user's two-factor sign-in.
 type TwoFactor struct {
-	Secret        []byte // nil while it is off
-	Pending       []byte // a secret being set up, until a code of it comes; nil if none
-	Step          int64  // the last time step a code was used for
-	RecoveryCodes int    // how many are left
+	Secret        []byte    // nil while it is off
+	Pending       []byte    // a secret being set up, until a code of it comes; nil if none
+	PendingSince  time.Time // when Pending was made
+	Step          int64     // the last time step a code was used for
+	RecoveryCodes int       // how many are left
 }
 
 // SessionInfo is one of a user's sessions, as they see it.
@@ -97,8 +98,8 @@ type Store interface {
 	UserByID(ctx context.Context, id int64) (*User, error)
 	ListUsers(ctx context.Context) ([]User, error)
 	// SetPassword also ends all of the user's sessions and app passwords
-	// and, for a temporary password (mustChange), their share links and
-	// passkeys.
+	// and, for a temporary password (mustChange), their share links,
+	// folder shares and passkeys.
 	SetPassword(ctx context.Context, userID int64, passwordHash string, mustChange bool) error
 	// DeleteUser also deletes the user's sessions, app passwords and share
 	// links.

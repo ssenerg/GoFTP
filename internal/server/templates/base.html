@@ -789,7 +789,7 @@
     {{end}}
   </div>
   {{if .Shared}}
-  {{with .Share}}<span class="shared-by"><svg class="i" aria-hidden="true"><use href="#i-link"/></svg><span>Shared by <strong>{{.By}}</strong></span></span>{{end}}
+  {{with .Share}}{{with .By}}<span class="shared-by"><svg class="i" aria-hidden="true"><use href="#i-link"/></svg><span>Shared by <strong>{{.}}</strong></span></span>{{end}}{{end}}
   {{else if .User}}
   <details class="menu">
     <summary aria-label="Account menu"><span class="avatar" aria-hidden="true">{{initial .User}}</span><span class="who">{{.User}}</span>{{with .Role}}<span class="badge">{{.}}</span>{{end}}<svg class="i chev" aria-hidden="true"><use href="#i-chevron"/></svg></summary>

@@ -14,3 +14,11 @@ func (s *Service) AgeWrongCodes(d time.Duration) {
 		w.last = w.last.Add(-d)
 	}
 }
+
+// ExpirePendingTwoFactor makes two-factor setups expire at once, until the
+// returned func is called, for tests.
+func ExpirePendingTwoFactor() func() {
+	old := pendingTTL
+	pendingTTL = 0
+	return func() { pendingTTL = old }
+}

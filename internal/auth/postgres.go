@@ -86,6 +86,9 @@ func (s *PgStore) SetPassword(ctx context.Context, userID int64, passwordHash st
 		if _, err = tx.Exec(ctx, "DELETE FROM shares WHERE created_by = $1", userID); err != nil {
 			return err
 		}
+		if _, err = tx.Exec(ctx, "DELETE FROM folder_shares WHERE owner_id = $1", userID); err != nil {
+			return err
+		}
 		_, err = tx.Exec(ctx, "DELETE FROM passkeys WHERE user_id = $1", userID)
 		return err
 	})
@@ -265,9 +268,13 @@ func (s *PgStore) MoveFolderShare(ctx context.Context, id int64, p string) error
 
 func (s *PgStore) TwoFactor(ctx context.Context, userID int64) (*TwoFactor, error) {
 	var tf TwoFactor
-	err := s.db.QueryRow(ctx, `SELECT totp_secret, totp_pending, totp_step,
+	var since *time.Time
+	err := s.db.QueryRow(ctx, `SELECT totp_secret, totp_pending, totp_pending_at, totp_step,
 		(SELECT count(*) FROM recovery_codes WHERE user_id = users.id) FROM users WHERE id = $1`, userID).
-		Scan(&tf.Secret, &tf.Pending, &tf.Step, &tf.RecoveryCodes)
+		Scan(&tf.Secret, &tf.Pending, &since, &tf.Step, &tf.RecoveryCodes)
+	if since != nil {
+		tf.PendingSince = *since
+	}
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -278,7 +285,7 @@ func (s *PgStore) TwoFactor(ctx context.Context, userID int64) (*TwoFactor, erro
 }
 
 func (s *PgStore) SetTwoFactorPending(ctx context.Context, userID int64, secret []byte) error {
-	tag, err := s.db.Exec(ctx, "UPDATE users SET totp_pending = $2 WHERE id = $1", userID, secret)
+	tag, err := s.db.Exec(ctx, "UPDATE users SET totp_pending = $2, totp_pending_at = now() WHERE id = $1", userID, secret)
 	if err == nil && tag.RowsAffected() == 0 {
 		err = ErrNotFound
 	}

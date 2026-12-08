@@ -320,3 +320,26 @@ func TestOTPAuthURI(t *testing.T) {
 		t.Errorf("%s, want %s", got, want)
 	}
 }
+
+// A setup left unfinished expires, secret and all.
+func TestTwoFactorSetupExpires(t *testing.T) {
+	services(t, func(t *testing.T, svc *auth.Service) {
+		ctx := context.Background()
+		password, err := svc.CreateUser(ctx, "dora", "user")
+		if err != nil {
+			t.Fatal(err)
+		}
+		dora := userNamed(t, svc, "dora")
+		secret, err := svc.StartTwoFactor(ctx, dora, password)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer auth.ExpirePendingTwoFactor()()
+		if st, err := svc.TwoFactorOf(ctx, dora); err != nil || st.Pending != "" {
+			t.Errorf("pending after it expired: %+v, %v", st, err)
+		}
+		if _, _, err := svc.ConfirmTwoFactor(ctx, dora, codeOf(t, secret, 0)); !errors.Is(err, auth.ErrNotFound) {
+			t.Errorf("confirmed after it expired: %v", err)
+		}
+	})
+}

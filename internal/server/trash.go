@@ -293,18 +293,39 @@ func (s *Server) trashRights(c fiber.Ctx, note trashNote) (restore, purge, home 
 		su := s.auth.IsSuperadmin(visitorName(c))
 		return su, su, su, nil
 	}
-	if !s.stillTheirs(note) {
+	if !s.trashedFor(c, note) {
 		return false, false, false, nil
 	}
 	restore, purge, err = mayRestore(s.visitorRules(c), note)
 	return restore, purge, false, err
 }
 
+// trashedFor reports whether the trashed entry is for the visitor of c, as
+// their rights allow: what was deleted from a home is its owner's, and
+// theirs who deleted it, not everyone's who the folder is shared with now.
+func (s *Server) trashedFor(c fiber.Ctx, note trashNote) bool {
+	if !s.stillTheirs(note) {
+		return false
+	}
+	name, inHome := s.homeName(note.Path)
+	if !inHome {
+		return true
+	}
+	u := userOf(c)
+	if u == nil {
+		return false
+	}
+	if note.Owner == 0 { // noted before notes named owners
+		note.Owner, _, _ = s.ownerNow(name)
+	}
+	return note.Owner == u.ID || note.By == u.Username
+}
+
 // trashSeen reports whether the visitor of c is told that the trashed
 // entry exists, when they may not restore or delete it: if they may read
 // it where it was.
 func (s *Server) trashSeen(c fiber.Ctx, note trashNote) bool {
-	if note.Home || !s.stillTheirs(note) {
+	if note.Home || !s.trashedFor(c, note) {
 		return false
 	}
 	may, _ := mayBoth(s.visitorRules(c), auth.ActRead, note.Path, note.Path, note.Dir)

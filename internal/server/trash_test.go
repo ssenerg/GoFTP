@@ -290,3 +290,33 @@ func TestKeepText(t *testing.T) {
 		}
 	}
 }
+
+// What was deleted from a home is its owner's, and theirs who deleted it:
+// not everyone's the folder is shared with later.
+func TestHomeTrashNotShared(t *testing.T) {
+	ta := newTestAuth(t)
+	f := newFixtureWith(t, ta, withHomes, withTrash)
+	dora := f.signedIn(ta.addUser(t, "dora", "user"))
+	erin := f.signedIn(ta.addUser(t, "erin", "user"))
+	f.write(t, "home/dora/docs/salary.txt", "secret")
+	f.write(t, "home/dora/docs/notes.txt", "notes")
+	resp, _ := dora.do(t, "DELETE", "/home/dora/docs/salary.txt")
+	before := resp.Header.Get(trashIDsHeader)
+	grant(t, dora, "/home/dora/docs", "erin", "edit")
+	resp, _ = erin.do(t, "DELETE", "/home/dora/docs/notes.txt")
+	theirs := resp.Header.Get(trashIDsHeader)
+	if before == "" || theirs == "" {
+		t.Fatalf("trash IDs %q %q", before, theirs)
+	}
+
+	if _, body := erin.do(t, "GET", trashPath); strings.Contains(body, "salary.txt") || !strings.Contains(body, "notes.txt") {
+		t.Errorf("erin's trash: %s", body)
+	}
+	for _, action := range []string{"restore", "purge"} {
+		if resp, _ := trashForm(t, erin, "action="+action+"&id="+before); resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusNotFound {
+			t.Errorf("erin's %s of dora's: %d", action, resp.StatusCode)
+		}
+	}
+	expectStatus(t, respOf(trashForm(t, erin, "action=restore&id="+theirs)), http.StatusCreated)
+	expectStatus(t, respOf(trashForm(t, dora, "action=restore&id="+before)), http.StatusCreated)
+}
