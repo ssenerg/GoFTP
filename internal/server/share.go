@@ -4,6 +4,7 @@ import (
 	"errors"
 	"html/template"
 	"mime"
+	"net/netip"
 	"os"
 	"path"
 	"path/filepath"
@@ -35,6 +36,7 @@ const (
 
 	deadLink = "This link has expired or was revoked, or what it shared was moved or deleted. Ask whoever sent it for a new one."
 	usedUp   = "This link was used as often as it may be. Ask whoever sent it for a new one."
+	notHere  = "This link does not work from your network. Ask whoever sent it."
 )
 
 // shareTTL is a lifetime a link can be given.
@@ -201,6 +203,11 @@ func (s *Server) share(c fiber.Ctx) (*auth.Share, *shareView, string, bool, erro
 		return nil, nil, "", false, explain(fiber.ErrNotFound, deadLink)
 	case err != nil:
 		return nil, nil, "", false, err
+	}
+	// Refused before anything of the link is shown, its password page too.
+	if !sh.AllowsIP(c.IP()) {
+		s.log.Warn("share refused: address not allowed", zap.String("ip", c.IP()), zap.Int64("share", sh.ID))
+		return nil, nil, "", false, explain(fiber.ErrForbidden, notHere)
 	}
 	view := &shareView{token: token, base: sharePrefix + token, Root: sharePrefix + token + "/", Folder: sh.IsDir, By: sh.Creator,
 		Expires: shownTime(sh.ExpiresAt), ExpiresISO: isoTime(sh.ExpiresAt)}
@@ -501,6 +508,7 @@ type sharedLink struct {
 	By                    string
 	Password              bool
 	Upload                bool
+	IPs                   string // where it works from, e.g. "10.0.0.0/8, 203.0.113.7"; "" for anywhere
 	Uses                  string // e.g. "3 of 10 downloads"
 	UsedUp                bool
 	LastUsed, LastUsedISO string // "" if never
@@ -514,6 +522,7 @@ type createdLink struct {
 	Upload              bool
 	MaxUses             string // e.g. "10 downloads"; "" if not limited
 	MaxSize             string // e.g. "2.0 GiB" for upload links; "" if not limited
+	IPs                 string // where it works from; "" for anywhere
 	Expires, ExpiresISO string
 	QR                  template.HTML // the link, to scan with a phone
 }
@@ -577,7 +586,8 @@ func (s *Server) renderShares(c fiber.Ctx, status int, notice, failure string, c
 	}
 	for _, sh := range shares {
 		l := sharedLink{ID: sh.ID, Name: shareName(sh.Path), Path: sh.Path, Href: escapePath(object(sh.Path, sh.IsDir)),
-			Kind: kindOf(sh.Path), By: sh.Creator, Password: sh.PasswordHash != "", Upload: sh.Upload, Uses: useCount(&sh),
+			Kind: kindOf(sh.Path), By: sh.Creator, Password: sh.PasswordHash != "", Upload: sh.Upload,
+			IPs: strings.Join(ipTexts(sh.AllowedIPs), ", "), Uses: useCount(&sh),
 			UsedUp: sh.UsedUp(), Expires: shownTime(sh.ExpiresAt),
 			ExpiresISO: isoTime(sh.ExpiresAt)}
 		if sh.IsDir {
@@ -613,7 +623,9 @@ func (s *Server) renderShares(c fiber.Ctx, status int, notice, failure string, c
 //	                                    instead (with max_size=SIZE to
 //	                                    stop at SIZE in all, e.g. 2GiB),
 //	                                    and max_uses=N to stop it
-//	                                    after N downloads or files sent
+//	                                    after N downloads or files sent;
+//	                                    ip=IP or ip=CIDR, repeated, has
+//	                                    it work only from there
 //	action=revoke&id=ID                 ends the link ID
 //
 // and shares folders of the visitor's home with people (see grantFolder):
@@ -629,13 +641,14 @@ func (s *Server) sharesAction(c fiber.Ctx) error {
 	if u == nil {
 		return s.deny(c)
 	}
-	form, _, err := s.readForm(c)
+	values, _, err := s.readFormValues(c)
 	if err != nil {
 		return err
 	}
+	form := firstValues(values)
 	switch form["action"] {
 	case "create":
-		return s.createShare(c, u, form)
+		return s.createShare(c, u, form, values["ip"])
 	case "revoke":
 		return s.revokeShare(c, u, form["id"])
 	case "grant":
@@ -646,10 +659,10 @@ func (s *Server) sharesAction(c fiber.Ctx) error {
 	return fiber.ErrBadRequest
 }
 
-// createShare makes a link to the file or folder at form["path"]. The
-// visitor needs the rights to read and share it, at its path and where it
-// really lives.
-func (s *Server) createShare(c fiber.Ctx, u *auth.User, form map[string]string) error {
+// createShare makes a link to the file or folder at form["path"], which
+// works only from the addresses and ranges ips, if any. The visitor needs
+// the rights to read and share it, at its path and where it really lives.
+func (s *Server) createShare(c fiber.Ctx, u *auth.User, form map[string]string, ips []string) error {
 	var ttl time.Duration
 	for _, t := range shareTTLs {
 		if t.Value == form["expires"] {
@@ -681,6 +694,11 @@ func (s *Server) createShare(c fiber.Ctx, u *auth.User, form map[string]string) 
 		}
 		opts.MaxBytes = int64(n)
 	}
+	allowed, err := linkIPs(ips)
+	if err != nil {
+		return err
+	}
+	opts.AllowedIPs = allowed
 	urlPath, ok := formPath(form["path"])
 	if !ok {
 		return fiber.ErrBadRequest
@@ -735,7 +753,8 @@ func (s *Server) createShare(c fiber.Ctx, u *auth.User, form map[string]string) 
 	}
 	s.log.Info("share created", zap.String("ip", c.IP()), zap.String("user", u.Username), zap.String("path", urlPath),
 		zap.Int64("share", sh.ID), zap.Time("expires", sh.ExpiresAt), zap.Bool("password", sh.PasswordHash != ""),
-		zap.Bool("upload", sh.Upload), zap.Int("max_uses", sh.MaxUses), zap.Int64("max_bytes", sh.MaxBytes))
+		zap.Bool("upload", sh.Upload), zap.Int("max_uses", sh.MaxUses), zap.Int64("max_bytes", sh.MaxBytes),
+		zap.Strings("ips", ipTexts(sh.AllowedIPs)))
 
 	link := c.BaseURL() + sharePrefix + token + "/"
 	expires := sh.ExpiresAt.UTC()
@@ -750,14 +769,82 @@ func (s *Server) createShare(c fiber.Ctx, u *auth.User, form map[string]string) 
 	}
 	if !strings.Contains(c.Get(fiber.HeaderAccept), fiber.MIMETextHTML) {
 		return c.Status(fiber.StatusCreated).JSON(fiber.Map{"id": sh.ID, "url": link, "expires_at": expires.Format(time.RFC3339),
-			"upload": sh.Upload, "max_uses": sh.MaxUses, "max_bytes": sh.MaxBytes, "max_size": maxSize, "qr": string(code)})
+			"upload": sh.Upload, "max_uses": sh.MaxUses, "max_bytes": sh.MaxBytes, "max_size": maxSize,
+			"allowed_ips": ipTexts(sh.AllowedIPs), "qr": string(code)})
 	}
 	created := &createdLink{URL: link, Name: shareName(urlPath), Password: sh.PasswordHash != "", Upload: sh.Upload, MaxSize: maxSize,
-		Expires: shownTime(expires), ExpiresISO: isoTime(expires), QR: code}
+		IPs: strings.Join(ipTexts(sh.AllowedIPs), ", "), Expires: shownTime(expires), ExpiresISO: isoTime(expires), QR: code}
 	if sh.MaxUses > 0 {
 		created.MaxUses = plural(sh.MaxUses, useNoun(sh))
 	}
 	return s.renderShares(c, fiber.StatusCreated, "", "", created)
+}
+
+// linkIPs reads the addresses a link may be used from: IPs such as
+// 203.0.113.7 or 2001:db8::1, and CIDR ranges such as 10.0.0.0/8. Blank
+// ones are skipped; one given twice is refused, as is a range with the
+// same addresses as another, such as 10.0.0.1/8 and 10.0.0.0/8.
+func linkIPs(values []string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	seen := make(map[netip.Prefix]string)
+	for _, v := range values {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			continue
+		}
+		p, ok := parseIPRange(v)
+		if !ok {
+			return nil, explain(fiber.ErrBadRequest, v+" is not an IP address, such as 203.0.113.7, or a range, such as 10.0.0.0/8.")
+		}
+		if first, dup := seen[p]; dup {
+			if first == v {
+				return nil, explain(fiber.ErrBadRequest, v+" is listed twice.")
+			}
+			return nil, explain(fiber.ErrBadRequest, v+" is the same as "+first+": list it once.")
+		}
+		seen[p] = v
+		out = append(out, p)
+	}
+	if len(out) > auth.MaxShareIPs {
+		return nil, explain(fiber.ErrBadRequest, "A link can be limited to at most "+strconv.Itoa(auth.MaxShareIPs)+" addresses or ranges.")
+	}
+	return out, nil
+}
+
+// parseIPRange reads an IP address or CIDR range as the range it is, with
+// the bits past its length cleared. IPv4 addresses written as IPv6 are
+// read as IPv4, as visitors' addresses are.
+func parseIPRange(s string) (netip.Prefix, bool) {
+	if !strings.Contains(s, "/") {
+		a, err := netip.ParseAddr(s)
+		if err != nil || a.Zone() != "" {
+			return netip.Prefix{}, false
+		}
+		a = a.Unmap()
+		return netip.PrefixFrom(a, a.BitLen()), true
+	}
+	p, err := netip.ParsePrefix(s)
+	if err != nil {
+		return netip.Prefix{}, false
+	}
+	if a := p.Addr(); a.Is4In6() && p.Bits() >= 96 {
+		p = netip.PrefixFrom(a.Unmap(), p.Bits()-96)
+	}
+	return p.Masked(), true
+}
+
+// ipTexts writes the addresses and ranges of a link, single addresses
+// without their /32 or /128.
+func ipTexts(ps []netip.Prefix) []string {
+	out := make([]string, len(ps))
+	for i, p := range ps {
+		if p.IsSingleIP() {
+			out[i] = p.Addr().String()
+		} else {
+			out[i] = p.String()
+		}
+	}
+	return out
 }
 
 // revokeShare ends a link: users can end their own, superadmins anyone's.

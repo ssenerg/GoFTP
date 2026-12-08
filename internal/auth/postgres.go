@@ -591,7 +591,7 @@ func (s *PgStore) DeleteExpiredSessions(ctx context.Context) error {
 }
 
 const shareColumns = "s.id, s.path, s.is_dir, s.password_hash, s.upload, s.max_uses, s.uses, s.max_bytes, s.bytes, " +
-	"s.created_by, u.username, s.created_at, s.expires_at, s.last_used_at"
+	"s.allowed_ips, s.created_by, u.username, s.created_at, s.expires_at, s.last_used_at"
 
 func scanShare(row pgx.Row) (*Share, error) {
 	var (
@@ -599,7 +599,7 @@ func scanShare(row pgx.Row) (*Share, error) {
 		lastUsed *time.Time
 	)
 	err := row.Scan(&sh.ID, &sh.Path, &sh.IsDir, &sh.PasswordHash, &sh.Upload, &sh.MaxUses, &sh.Uses, &sh.MaxBytes, &sh.Bytes,
-		&sh.CreatedBy, &sh.Creator, &sh.CreatedAt, &sh.ExpiresAt, &lastUsed)
+		&sh.AllowedIPs, &sh.CreatedBy, &sh.Creator, &sh.CreatedAt, &sh.ExpiresAt, &lastUsed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -628,9 +628,9 @@ func (s *PgStore) CreateShare(ctx context.Context, tokenHash []byte, sh *Share) 
 		if n >= MaxShares {
 			return ErrTooMany
 		}
-		return tx.QueryRow(ctx, `INSERT INTO shares (token_hash, path, is_dir, created_by, password_hash, expires_at, upload, max_uses, max_bytes)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id, created_at`,
-			tokenHash, sh.Path, sh.IsDir, id, sh.PasswordHash, sh.ExpiresAt, sh.Upload, sh.MaxUses, sh.MaxBytes).Scan(&sh.ID, &sh.CreatedAt)
+		return tx.QueryRow(ctx, `INSERT INTO shares (token_hash, path, is_dir, created_by, password_hash, expires_at, upload, max_uses, max_bytes, allowed_ips)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, coalesce($10::cidr[], '{}')) RETURNING id, created_at`,
+			tokenHash, sh.Path, sh.IsDir, id, sh.PasswordHash, sh.ExpiresAt, sh.Upload, sh.MaxUses, sh.MaxBytes, sh.AllowedIPs).Scan(&sh.ID, &sh.CreatedAt)
 	})
 }
 

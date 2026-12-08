@@ -402,6 +402,9 @@ func (s *Server) uploadAllow(c fiber.Ctx, up *auth.Upload) (allowFunc, error) {
 	if err != nil {
 		return nil, err
 	}
+	if !sh.AllowsIP(c.IP()) {
+		return nil, explain(fiber.ErrForbidden, notHere)
+	}
 	return s.linkUploadRules(c, sh), nil
 }
 

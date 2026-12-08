@@ -293,6 +293,10 @@
     <input name="max_size" maxlength="20" autocomplete="off" spellcheck="false" placeholder="No limit, or 2 GiB" pattern="\s*[0-9]+(\.[0-9]+)?\s*([KkMmGgTt][Ii]?[Bb]|[Bb])?\s*" title="A size such as 500 MiB or 2 GiB">
   </label>
 </div>
+<fieldset class="share-ips">
+  <legend>Only from these IPs <span class="opt">(optional)</span></legend>
+  <div class="share-ip"><input name="ip" maxlength="64" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Anywhere, or 203.0.113.7 or 10.0.0.0/8" aria-label="IP address or CIDR range"><button type="button" class="icon-btn share-ip-add" aria-label="Add another IP address or range" title="Add another" hidden><svg class="i" aria-hidden="true"><use href="#i-plus"/></svg></button></div>
+</fieldset>
 <p class="popover-error" role="alert" hidden></p>
 <div class="popover-actions"><button type="submit" class="btn primary small"><svg class="i" aria-hidden="true"><use href="#i-link"/></svg>Create link</button></div>
 {{end}}

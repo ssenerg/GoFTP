@@ -232,11 +232,16 @@ func (s *Server) readForm(c fiber.Ctx) (map[string]string, bool, error) {
 	if err != nil {
 		return nil, isJSON, err
 	}
+	return firstValues(values), isJSON, nil
+}
+
+// firstValues keeps the first value of each field of a form.
+func firstValues(values url.Values) map[string]string {
 	form := make(map[string]string, len(values))
 	for k, v := range values {
 		form[k] = v[0]
 	}
-	return form, isJSON, nil
+	return form
 }
 
 // readFormValues reads a small URL-encoded or JSON object body, whose

@@ -502,6 +502,13 @@ size in all (`max_size`, e.g. `2GiB`); a resumable upload counts its whole
 length when it starts, so one that does not fit is refused before it is
 sent. **Shared** shows how much was sent through each.
 
+A link can also work only from some IP addresses or CIDR ranges
+(`203.0.113.7`, `10.0.0.0/8`, `2001:db8::/32`; up to 32, each once, and
+the **+** button adds another). From anywhere else it answers `403`
+before it asks for its password, and an upload already started through it
+cannot go on. Behind a reverse proxy, set `GOFTP_PROXY_HEADER` and
+`GOFTP_TRUSTED_PROXIES`, or every visitor has the proxy's address.
+
 **Shared** can also tell you when files arrive through your upload links,
 as notifications on the devices where you turn them on (Web Push): at most
 one a minute per link, naming the first file, and opening its folder when
@@ -523,8 +530,9 @@ new temporary password, ends their links and folder shares too. Scripts:
 
 ```sh
 curl -H "Authorization: Bearer $TOKEN" -d action=create -d path=/docs/report.pdf -d expires=7d https://host/.shares/
-# {"id":1,"url":"https://host/.share/...","expires_at":"...","upload":false,"max_uses":0}
+# {"id":1,"url":"https://host/.share/...","expires_at":"...","upload":false,"max_uses":0,"allowed_ips":[]}
 curl -H "Authorization: Bearer $TOKEN" -d action=create -d path=/inbox -d expires=30d -d kind=upload -d max_uses=20 -d max_size=2GiB https://host/.shares/
+curl -H "Authorization: Bearer $TOKEN" -d action=create -d path=/docs/report.pdf -d expires=1d -d ip=10.0.0.0/8 -d ip=203.0.113.7 https://host/.shares/
 curl -H "Authorization: Bearer $TOKEN" -d action=revoke -d id=1 https://host/.shares/
 ```
 
