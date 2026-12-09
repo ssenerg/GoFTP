@@ -367,10 +367,13 @@ func (s *Server) patchUpload(c fiber.Ctx) error {
 	stop := s.keepClaim(up, writer, body)
 	var written int64
 	credit := int64(0)
-	if up.Replace && offset+n == up.Length {
-		// The file it replaces makes room only for the data that completes
-		// it: an upload left unfinished holds no more than the home has
-		// room for.
+	if up.Replace {
+		// shortcut: the file it replaces makes room for every part, so a
+		// home holds up to that file's size over its quota while such an
+		// upload is unfinished (at most upload.resume_window after its last
+		// data); crediting only the completing part broke uploads in parts
+		// and was passed by declaring that part and stopping early. Truncate
+		// a credited part that ends short if that matters.
 		credit = sizeOf(dir, up.Name)
 	}
 	w, err := s.writeGuard(dir, f, credit)
@@ -403,12 +406,19 @@ func (s *Server) patchUpload(c fiber.Ctx) error {
 		return c.SendStatus(fiber.StatusNoContent)
 	}
 
+	// Kept only for a session that still works: the data may have come
+	// for hours.
+	if err := s.recheckSession(c); err != nil {
+		return err
+	}
 	// Checked where the folder is now: it may have gone elsewhere since the
 	// data began to arrive.
 	realDir, err := s.dirNow(dir, rootName(up.Dir))
 	if errors.Is(err, fiber.ErrNotFound) {
-		_ = dir.Remove(up.Temp)
-		s.dropUpload(up)
+		// The folder may be set aside only while it is replaced (WebDAV),
+		// so what arrived stays: an empty PATCH stores it later, or it
+		// expires.
+		return explain(fiber.ErrConflict, "Its folder is being changed: send the last part again in a moment.")
 	}
 	if err != nil {
 		return err

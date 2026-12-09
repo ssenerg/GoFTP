@@ -230,10 +230,10 @@ counts too while it is in the trash, so deleting makes room once the trash
 is emptied, and each folder counts 4 KiB, as it takes that much of most
 disks. Uploads, new folders, copies and moves that would go past it, also
 through upload links into the home, get `507 Insufficient Storage`. An
-upload that replaces a file may use that file's room only for the data
-that completes it: what a resumable upload sent before has to fit beside
-the file it replaces. **My files** shows how much the home holds, with a
-bar when it has a quota.
+upload that replaces a file may use that file's room, so an unfinished
+resumable one may hold up to that much over the quota until it is stored
+or removed. **My files** shows how much the home holds, with a bar when it
+has a quota.
 
 Deleting a user moves their home to the trash, and removes the rules for
 paths in it (also spelled otherwise, where the file system finds that) and
@@ -468,8 +468,8 @@ moves everything in it. Both are refused while something in it is being
 uploaded, when the visitor may not delete (and, to move it, read) all of
 it, and when another disk is mounted inside: what is in a folder gets new
 paths, where other rules may apply. Moving or renaming one is also
-refused while a resumable upload into it can still go on, until it is
-stored, cancelled or expires; deleting it ends such uploads. Copies hold
+refused while data of a resumable upload into it arrives; one that waits
+meanwhile has to start again, and deleting the folder ends it. Copies hold
 what the visitor may read, as a zip would, and are refused before they
 start if the visitor may not create all of it where it goes. Nothing
 replaces an existing entry.

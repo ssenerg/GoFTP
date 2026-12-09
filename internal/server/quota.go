@@ -361,10 +361,12 @@ func (s *Server) trashChange(note trashNote, in bool, move func() error, size fu
 	if !ok || note.Home || note.Owner <= 0 {
 		return move()
 	}
-	u, err := s.homeUse(name)
-	if err != nil {
-		return err
-	}
+	// Locked, not counted: a delete marks the home for a recount anyway, so
+	// counting here would walk the whole home on every delete. A home not
+	// counted yet has no trashOf, and counts its trash when it is.
+	v, _ := s.uses.LoadOrStore(name, &homeUse{})
+	u := v.(*homeUse)
+	u.mu.Lock()
 	defer u.mu.Unlock()
 	var n int64
 	if !in {

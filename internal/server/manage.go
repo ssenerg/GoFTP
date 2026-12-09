@@ -300,9 +300,10 @@ func (s *Server) checkTreeTo(c fiber.Ctx, dir *os.Root, name, target, realTarget
 			}
 		}
 		// A resumable upload goes on into its folder by the folder's path:
-		// that may not move until the upload is stored, cancelled or
-		// expired. Deleting the folder ends it instead.
-		if to != nil && validPartial(d.Name()) && d.Type().IsRegular() && time.Since(info.ModTime()) < s.cfg.Upload.ResumeWindow {
+		// that may not move while data comes. One that waits is dropped
+		// when it goes on, as its folder is gone, and is started again; it
+		// must not hold the folder for a day. Deleting the folder ends it.
+		if to != nil && validPartial(d.Name()) && d.Type().IsRegular() && time.Since(info.ModTime()) < claimLease {
 			return errBusy
 		}
 		for _, act := range acts {

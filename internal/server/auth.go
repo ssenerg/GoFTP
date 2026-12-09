@@ -327,7 +327,9 @@ func (s *Server) readBodyUpTo(c fiber.Ctx, limit int) ([]byte, error) {
 // was deleted or given a new password.
 func (s *Server) recheckSession(c fiber.Ctx) error {
 	sess := sessionOf(c)
-	if sess == nil {
+	if sess == nil || sess.token == "" {
+		// No session, or an app password's (WebDAV, tus), checked as each
+		// request begins.
 		return nil
 	}
 	ctx, cancel := dbContext(c)

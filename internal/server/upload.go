@@ -148,7 +148,7 @@ func (s *Server) saveFile(c fiber.Ctx, urlPath string, length int64, mtime time.
 	if body.length < 0 {
 		from = &exactReader{r: body, left: length}
 	}
-	rights := uploadRights{create: create, replace: mayReplace}
+	rights := uploadRights{create: create, replace: mayReplace, still: func() error { return s.recheckSession(c) }}
 	created, size, err := s.receive(dir, name, from, replace, rights)
 	if errors.Is(err, errExists) {
 		return false, fiber.ErrPreconditionFailed
@@ -279,7 +279,8 @@ func (s *Server) postForm(c fiber.Ctx) error {
 			if !create && !mayReplace {
 				return s.formError(c, stored, s.deny(c))
 			}
-			created, size, err := s.receive(dir, name, part, replace, uploadRights{create: create, replace: mayReplace})
+			created, size, err := s.receive(dir, name, part, replace, uploadRights{create: create, replace: mayReplace,
+				still: func() error { return s.recheckSession(c) }})
 			if errors.Is(err, errExists) {
 				err = fiber.ErrConflict
 			}
@@ -459,7 +460,12 @@ var errExists = errors.New("file exists")
 // uploadRights are the visitor's permissions for one upload target. With
 // rename, a file of that name stays, and the upload gets a free name like
 // it (see placeFree).
-type uploadRights struct{ create, replace, rename bool }
+type uploadRights struct {
+	create, replace, rename bool
+	// still, if set, says whether what came may be kept: an upload may
+	// take hours, and the session that began it may end meanwhile.
+	still func() error
+}
 
 // receive stores body as name in dir. The data goes to a hidden temp file
 // that is renamed into place once complete, so partial data never appears
@@ -517,6 +523,9 @@ func (s *Server) store(dir *os.Root, name string, body io.Reader, replace bool, 
 	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
+	}
+	if err == nil && rights.still != nil {
+		err = rights.still()
 	}
 	stored = name
 	switch {

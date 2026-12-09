@@ -601,9 +601,9 @@ func TestResumableKeepsItsFolder(t *testing.T) {
 	if readFile(t, f.dir, "up/big.bin") != "0123456789" {
 		t.Error("not stored")
 	}
-	// One that can no longer go on holds nothing up.
+	// One that waits holds nothing up.
 	startResumable(t, f, "/up/", "old.bin", 10)
-	old := time.Now().Add(-f.srv.cfg.Upload.ResumeWindow)
+	old := time.Now().Add(-claimLease)
 	for _, p := range partials(f.dir) {
 		if err := os.Chtimes(p, old, old); err != nil {
 			t.Fatal(err)
@@ -613,8 +613,8 @@ func TestResumableKeepsItsFolder(t *testing.T) {
 	expectStatus(t, resp, http.StatusCreated)
 }
 
-// A PATCH without data keeps an upload no longer, and only the data that
-// completes an upload may use the room of the file it replaces.
+// A PATCH without data keeps an upload no longer, and every part of one
+// may use the room of the file it replaces.
 func TestResumableKeepsNothingForFree(t *testing.T) {
 	ta := newTestAuth(t)
 	f := newFixtureWith(t, ta, withHomes, func(cfg *config.Config) { cfg.Homes.Quota = 10 })
@@ -633,12 +633,10 @@ func TestResumableKeepsNothingForFree(t *testing.T) {
 	if again, err := ta.svc.UploadByToken(t.Context(), token); err != nil || !again.ExpiresAt.Equal(up.ExpiresAt) {
 		t.Errorf("an empty PATCH kept it longer: %v, %v", again, err)
 	}
-	// 6 bytes and 8 more do not fit in 10 while the 6 are still there.
-	if resp := patchAt(t, dora, loc, 0, "12345678"); resp.StatusCode != http.StatusInsufficientStorage || offsetOf(t, dora, loc) != 0 {
-		t.Errorf("past the quota before it is complete: %d", resp.StatusCode)
-	}
-	expectStatus(t, patchAt(t, dora, loc, 0, "1234"), http.StatusNoContent)
-	expectStatus(t, patchAt(t, dora, loc, 4, "56789"), http.StatusNoContent)
+	// Uploads in parts replace a file that fills the home: each part may
+	// use its room.
+	expectStatus(t, patchAt(t, dora, loc, 0, "12345678"), http.StatusNoContent)
+	expectStatus(t, patchAt(t, dora, loc, 8, "9"), http.StatusNoContent)
 	if readFile(t, f.dir, "home/dora/a.txt") != "123456789" {
 		t.Error("not replaced")
 	}

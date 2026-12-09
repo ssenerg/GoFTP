@@ -421,6 +421,39 @@ func TestSessionEndsWhileBodyComes(t *testing.T) {
 	if links, err := ta.svc.Shares(ctx, admin, false); status != http.StatusUnauthorized || err != nil || len(links) != 0 {
 		t.Errorf("a new password meanwhile: %d, links %v, %v", status, links, err)
 	}
+
+	// An upload is kept only if its session still works once all of it
+	// came.
+	ada := ta.addUser(t, "ada", "admin")
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	select {
+	case <-st.looked:
+	default:
+	}
+	// Big enough to stream, so that the handler starts before all came.
+	half := strings.Repeat("x", 1<<20)
+	fmt.Fprintf(conn, "PUT /docs/a.txt HTTP/1.1\r\nHost: t\r\nAuthorization: Bearer %s\r\nContent-Length: %d\r\n\r\n%s", ada, 2*len(half), half)
+	select {
+	case <-st.looked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the session was not looked up")
+	}
+	if err := ta.svc.Logout(ctx, ada); err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprint(conn, half)
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if got := readFile(t, f.dir, "docs/a.txt"); resp.StatusCode != http.StatusUnauthorized || got != "a" {
+		t.Errorf("signed out during a PUT: %d, %d bytes kept", resp.StatusCode, len(got))
+	}
 }
 
 // Links stay open to a temporary password, but only links: a path that
