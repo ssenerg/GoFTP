@@ -136,6 +136,15 @@ func jpegFrame(marker byte, w, h int, hv ...byte) []byte {
 	return append(append([]byte{0xFF, 0xD8}, seg...), 0xFF, 0xDA, 0x00, 0x02)
 }
 
+// decoyJPEG is a gray w×h JPEG that hides its frame behind a 1×1 one in an
+// APP1 segment from a reader taking "\xff\x00" for a marker with a length:
+// image/jpeg skips it, and then the bytes up to the APP1 marker.
+func decoyJPEG(w, h int) []byte {
+	decoy := jpegFrame(0xC0, 1, 1, 0x11)[2:15]
+	data := []byte{0xFF, 0xD8, 0xFF, 0x00, 0x00, 0x0A, 0xFF, 0xE1, 0x00, byte(2 + 4 + len(decoy)), 0, 0, 0, 0}
+	return append(append(data, decoy...), jpegFrame(0xC0, w, h, 0x11)[2:]...)
+}
+
 func TestReadJPEGHeader(t *testing.T) {
 	read := func(data []byte) (jpegHeader, error) { return readJPEGHeader(bytes.NewReader(data)) }
 	exif := func(order binary.ByteOrder, o int) []byte {
@@ -180,6 +189,7 @@ func TestReadJPEGHeader(t *testing.T) {
 		{"CMYK", jpegFrame(0xC0, 16, 16, 0x11, 0x11, 0x11, 0x11), 4 * 16 * 16},
 		{"fill bytes", append([]byte{0xFF, 0xD8, 0xFF}, jpegFrame(0xC0, 8, 8, 0x11)[2:]...), 64},
 		{"stray restart marker", append([]byte{0xFF, 0xD8, 0xFF, 0xD0}, jpegFrame(0xC0, 8, 8, 0x11)[2:]...), 64},
+		{"stray 0xFF 0x00", append([]byte{0xFF, 0xD8, 0xFF, 0x00}, jpegFrame(0xC0, 8, 8, 0x11)[2:]...), 64},
 	} {
 		if h, err := read(c.data); err != nil || h.cost != c.cost {
 			t.Errorf("%s: cost %d, %v; want %d", c.name, h.cost, err, c.cost)
@@ -199,6 +209,7 @@ func TestReadJPEGHeader(t *testing.T) {
 		"two components":  jpegFrame(0xC0, 8, 8, 0x11, 0x11),
 		"short frame":     {0xFF, 0xD8, 0xFF, 0xC0, 0x00, 0x05, 8, 0, 8},
 		"garbage":         {0xFF, 0xD8, 0x00, 0xFF, 0xC0},
+		"decoy frame":     decoyJPEG(30000, 30000),
 	} {
 		if _, err := read(data); err == nil {
 			t.Errorf("%s: no error", name)
@@ -304,6 +315,8 @@ func TestMakeThumb(t *testing.T) {
 		// pixel of its height times the thumbnail's width.
 		"scaled":    jpegFrame(0xC0, 16000, 16000, 0x11),
 		"no pixels": []byte("GIF89a\x00\x00\x00\x00\x00\x00\x00;"),
+		// 900 MB to decode, behind a frame of a pixel.
+		"decoy frame": decoyJPEG(30000, 30000),
 	} {
 		if _, _, err := makeThumb(bytes.NewReader(data)); err != errNoThumb {
 			t.Errorf("%s: %v", name, err)

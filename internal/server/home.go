@@ -192,6 +192,7 @@ func (s *Server) settleHome(u *auth.User) error {
 		if _, err := s.trashHome(dir, name, "goftp"); err != nil {
 			return fmt.Errorf("move the home %s of a deleted user to the trash: %w", path.Join(homes, name), err)
 		}
+		s.sharesMoved(path.Join(homes, name), "", true)
 		s.log.Info("home of a deleted user moved to the trash", zap.String("path", path.Join(homes, name)), zap.Int64("owner", owner))
 	}
 	if err := dir.Mkdir(name, 0o755); err != nil && !errors.Is(err, fs.ErrExist) {
@@ -296,6 +297,9 @@ func (s *Server) trashHomeOf(by, username string) (bool, error) {
 	if s.cfg.Homes.Path == "" {
 		return false, nil
 	}
+	// Links into it end with its user, even if it is put back from the
+	// trash or a new user of that name gets a home there.
+	defer s.sharesMoved(path.Join(s.cfg.Homes.Path, username), "", true)
 	dir, err := s.root.OpenRoot(rootName(s.cfg.Homes.Path))
 	if errors.Is(err, fs.ErrNotExist) {
 		return false, nil
@@ -310,23 +314,69 @@ func (s *Server) trashHomeOf(by, username string) (bool, error) {
 }
 
 // TrashHome moves the home of the deleted user username to the trash, by
-// the user by, in the folder that cfg serves; with the trash off, it
-// deletes it. It reports whether there was one. It is for the command line;
-// a server that runs at the same time moves it to the trash anyway once a
-// user of that name shows up.
-func TrashHome(cfg *config.Config, by, username string) (bool, error) {
+// the user by, in the folder that cfg serves, and ends the links into it;
+// with the trash off, it deletes it. It reports whether there was one. It
+// is for the command line; a server that runs at the same time moves it to
+// the trash anyway once a user of that name shows up.
+func TrashHome(cfg *config.Config, svc *auth.Service, by, username string) (bool, error) {
 	if cfg.Homes.Path == "" {
 		return false, nil
 	}
-	rootPath, err := filepath.EvalSymlinks(cfg.Dir)
+	s, err := served(cfg, svc)
 	if err != nil {
 		return false, err
+	}
+	defer s.root.Close()
+	return s.trashHomeOf(by, username)
+}
+
+// Fold returns how rules compare paths in the folder that cfg serves (see
+// auth.Service.SetFold), for the command line.
+func Fold(cfg *config.Config) (func(string) string, error) {
+	s, err := served(cfg, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer s.root.Close()
+	return s.checkNames()
+}
+
+// CheckRulePath refuses a rule for the URL path obj (see auth.Service.AddPolicy)
+// that names a folder of the one cfg serves without the "/" that folders'
+// paths end in, for the command line.
+func CheckRulePath(cfg *config.Config, obj string) error {
+	s, err := served(cfg, nil)
+	if err != nil {
+		return err
+	}
+	defer s.root.Close()
+	return s.checkRulePath(obj)
+}
+
+// checkRulePath refuses a rule for the URL path obj that names a folder
+// without the "/" that folders' paths end in: it would never match, and a
+// denial would deny nothing.
+func (s *Server) checkRulePath(obj string) error {
+	base := strings.TrimPrefix(obj, auth.DenyPrefix)
+	if !strings.HasPrefix(base, "/") || strings.HasSuffix(base, "/") || strings.HasSuffix(base, "*") {
+		return nil
+	}
+	if info, err := s.root.Stat(rootName(base)); err != nil || !info.IsDir() {
+		return nil
+	}
+	return fmt.Errorf("%s is a folder, which a rule names as %s/* (it and everything in it) or %s/ (its listing only)", base, obj, obj)
+}
+
+// served returns a server of the folder that cfg serves, good only for
+// working on its files; it is done with when its root is closed.
+func served(cfg *config.Config, svc *auth.Service) (*Server, error) {
+	rootPath, err := filepath.EvalSymlinks(cfg.Dir)
+	if err != nil {
+		return nil, fmt.Errorf("open the served folder: %w", err)
 	}
 	root, err := os.OpenRoot(rootPath)
 	if err != nil {
-		return false, err
+		return nil, fmt.Errorf("open the served folder: %w", err)
 	}
-	defer root.Close()
-	s := &Server{cfg: cfg, log: zap.NewNop(), root: root, rootPath: rootPath}
-	return s.trashHomeOf(by, username)
+	return &Server{cfg: cfg, log: zap.NewNop(), auth: svc, root: root, rootPath: rootPath}, nil
 }

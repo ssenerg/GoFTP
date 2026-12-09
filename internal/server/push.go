@@ -116,11 +116,9 @@ func (s *Server) vapidKeys(ctx context.Context) (public, private string, err err
 // urlPath arrived through it, at most once a minute per link, in the
 // background.
 func (s *Server) notifyUpload(c fiber.Ctx, shareID int64, urlPath string) {
-	now := time.Now()
-	if last, ok := s.notified.Load(shareID); ok && now.Sub(last.(time.Time)) < time.Minute {
+	if !firstInMinute(&s.notified, shareID, time.Now()) {
 		return
 	}
-	s.notified.Store(shareID, now)
 	// The push services ask for a contact: this site.
 	go s.pushUpload(shareID, urlPath, c.BaseURL())
 }

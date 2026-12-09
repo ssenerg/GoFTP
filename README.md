@@ -30,7 +30,7 @@ Postgres whose access is decided by [Casbin](https://casbin.org) policies.
 ## Quick start with Docker Compose
 
 ```sh
-cp .env.example .env && chmod 600 .env   # set POSTGRES_PASSWORD, e.g. $(openssl rand -hex 24)
+cp .env.example .env && chmod 600 .env   # set POSTGRES_PASSWORD and GOFTP_DB_PASSWORD, each e.g. $(openssl rand -hex 24)
 docker compose up -d --build
 docker compose exec goftp goftp user add alice --role superadmin
 ```
@@ -48,7 +48,9 @@ docker compose up -d
 `user add` prints a temporary password. Open http://localhost:8080, sign in
 and choose a new password; more users can then be added in the browser
 (see [Users and roles](#users-and-roles)). The database lives in the
-`pgdata` volume, the files in the `files` volume, unless `.env` names a
+`pgdata` volume, where goftp signs in as `goftp_app`, which owns its
+database and nothing else (`goftp`, the superuser, is for administering
+it); the files live in the `files` volume, unless `.env` names a
 directory to serve:
 
 ```sh
@@ -83,6 +85,10 @@ goftp user role bob admin
 goftp user quota bob 10GiB           # how much his home may hold; none, or default
 goftp user delete bob                # their home goes to the trash
 ```
+
+`goftp user delete` and `goftp policy add` look at the served folder
+(`--dir`, `GOFTP_DIR`) too, so run them where goftp's files are, e.g. with
+`docker compose exec goftp`.
 
 New and reset passwords are temporary: after signing in, users can do
 nothing but choose their own password (at least 12 characters), which ends
@@ -143,10 +149,11 @@ goftp policy remove anonymous '/public/*' read
 ```
 
 `"/docs/*"` covers `/docs/` and everything below it; `"/docs/"` alone is
-just that listing. Listings only show what the visitor may open. Signed-in
-users may always do what anonymous visitors may. A symlink never grants
-more than the rules of where it leads: visitors need the rights for both
-the path they use and the path the link points to.
+just that listing. A rule for a folder written without its `/` (`/docs`)
+would never match, so it is refused. Listings only show what the visitor
+may open. Signed-in users may always do what anonymous visitors may. A
+symlink never grants more than the rules of where it leads: visitors need
+the rights for both the path they use and the path the link points to.
 
 A path starting with `!` denies, as in a `.gitignore`: it keeps its subject
 out of a path that broader rules open (on the **Rules** tab, choose "may
@@ -214,14 +221,15 @@ the file it replaces. **My files** shows how much the home holds, with a
 bar when it has a quota.
 
 Deleting a user moves their home to the trash, and removes the rules for
-paths in it. Superadmins see it there, but not what is in it: they may
-delete it for good, or restore it once a user of that name exists again,
-for whom it then is (an empty home of theirs gives way), along with what
-they had deleted from it. Until then, what they deleted is nobody's: a new
-user of the same name does not see it. With the trash off, their home is
-deleted for good. A hidden `.goftp-owner` file in each home notes whose it
-is, so a home that a deleted user left behind goes to the trash before a
-new user of the same name gets in.
+paths in it (also spelled otherwise, where the file system finds that) and
+everyone's links into it. Superadmins see it there, but not what is in
+it: they may delete it for good, or restore it once a user of that name
+exists again, for whom it then is (an empty home of theirs gives way),
+along with what they had deleted from it. Until then, what they deleted
+is nobody's: a new user of the same name does not see it. With the trash
+off, their home is deleted for good. A hidden `.goftp-owner` file in each
+home notes whose it is, so a home that a deleted user left behind goes to
+the trash before a new user of the same name gets in.
 
 ### Sharing folders with people
 
@@ -264,6 +272,8 @@ export GOFTP_DATABASE_URL="postgres://goftp:secret@localhost:5432/goftp"
 goftp user add alice --role superadmin
 goftp --dir /srv/files --addr :8080       # same as: goftp serve ...
 ```
+
+goftp needs a role that owns its database, not a superuser.
 
 The schema is created or upgraded on startup (`goftp migrate` does just
 that). Every setting can also come from a config file (`--config`, see
@@ -530,13 +540,16 @@ which signs what it pushes, once, and keeps it in the database.
 
 A link never gives more than its creator may still read and share: it
 stops working when they lose those rights. It follows what it leads to
-when that is renamed or moved, and ends when that is deleted, even if it
-is put back from the trash, so that it never leads to something made in
-its place; a file uploaded again keeps its links. **Shared**, next to
+when that is renamed or moved, and ends when that is deleted (also with
+the home it is in, when its user is), even if it is put back from the
+trash, so that it never leads to something made in its place; a file
+uploaded again keeps its links. **Shared**, next to
 **Files** in the top bar, lists your
 links, and for superadmins everyone's, with how often each was used and
 when it was last opened, to revoke them. Deleting a user, or giving them a
-new temporary password, ends their links and folder shares too. Scripts:
+new temporary password, ends their links and folder shares too. Until its
+password is given, a link shows nothing of itself, not even whose it is,
+on its error pages either. Scripts:
 
 ```sh
 curl -H "Authorization: Bearer $TOKEN" -d action=create -d path=/docs/report.pdf -d expires=7d https://host/.shares/
@@ -695,6 +708,10 @@ Wrong app passwords count against the client's sign-in budget
   is not noticed: do not mount or make those there.
 - Copies and zips stop at 100,000 entries or 64 folders deep, as symlinks
   can make a folder hold far more than the disk does.
+- With Docker Compose, goftp signs in to Postgres as `goftp_app`, which
+  owns goftp's database but is no superuser, and the Postgres container
+  keeps only the capabilities its entrypoint needs (see
+  [Upgrading](#upgrading)).
 
 ## Troubleshooting
 
@@ -708,21 +725,22 @@ passwords ignore case and surrounding spaces).
 ## Deploying
 
 Every push to `main` that passes CI is deployed to a Linux server with
-Docker Compose: the `docker` job publishes the image to `ghcr.io` (see
+Docker Compose: once the tests and govulncheck passed, the `docker` job
+publishes the image to `ghcr.io` (see
 [Quick start](#quick-start-with-docker-compose)), and the `deploy` job sends
 its digest over SSH. The key GitHub signs in with runs nothing but
 [`deploy/deploy.sh`](deploy/deploy.sh) there, which pulls exactly that
 image and restarts goftp with it. If goftp does not keep running, the
 script puts the image that ran before back and the job fails; goftp's last
 logs go to the server's journal (`journalctl -t goftp-deploy`), not to the
-public CI log. The server needs to reach `ghcr.io`, and the
-`postgres:18-alpine` image once.
+public CI log. The server needs to reach `ghcr.io`, and Docker Hub once
+for the Postgres image (pinned by digest in `docker-compose.yml`).
 
 A leaked key can therefore only deploy images published to that
 repository, in the setup the server has: the script, `docker-compose.yml`
 and `.env` belong to root, and the key cannot change them. When
 `deploy/deploy.sh` or `docker-compose.yml` change here, install them on the
-server again, as below.
+server again, as below; see [Upgrading](#upgrading) first.
 
 Once, on the server, as root, in a clone of this repository: a user to
 deploy as (in the `docker` group, which is as good as root on that
@@ -793,6 +811,63 @@ cd /opt/goftp && sudo -u deploy sh -c 'docker image tag goftp:previous goftp:lat
 Older versions skip database migrations they do not know, so going back
 works as long as migrations only add to the schema.
 
+## Upgrading
+
+goftp upgrades its database schema itself when it starts. Some changes to
+`docker-compose.yml` need a step by hand first. A server that deploys from
+CI keeps its own copy, which changes only when you install the new one, so
+it keeps working as it is until then.
+
+### The database role (`GOFTP_DB_PASSWORD`)
+
+goftp used to sign in to Postgres as `goftp`, the superuser the database
+was made with, so a flaw in goftp could reach all of Postgres and the
+container it runs in. It now signs in as `goftp_app`, which owns the
+`goftp` database and nothing else. The Postgres image is now pinned by
+digest, and its container keeps only the capabilities its entrypoint
+needs. A new database gets the role when it is made; Compose refuses to
+start without `GOFTP_DB_PASSWORD` in `.env`.
+
+For a database made before, as root in the directory goftp runs from
+(`/opt/goftp` when deployed), while the old `docker-compose.yml` is still
+there: add the password to `.env`, then make the role and give it what is
+goftp's (`REASSIGN OWNED` cannot take what the superuser that made the
+database owns, so each table goes by hand, with its indexes and
+sequences):
+
+```sh
+echo "GOFTP_DB_PASSWORD=$(openssl rand -hex 24)" >> .env
+docker compose exec -T postgres psql -U goftp -d goftp -v ON_ERROR_STOP=1 \
+  -v password="$(sed -n 's/^GOFTP_DB_PASSWORD=//p' .env)" <<'SQL'
+CREATE ROLE goftp_app LOGIN PASSWORD :'password';
+ALTER DATABASE goftp OWNER TO goftp_app;
+ALTER SCHEMA public OWNER TO goftp_app;
+DO $$
+DECLARE t regclass;
+BEGIN
+  FOR t IN SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND c.relowner = 'goftp'::regrole
+  LOOP
+    EXECUTE format('ALTER TABLE %s OWNER TO goftp_app', t);
+  END LOOP;
+END $$;
+SQL
+```
+
+Then, from a clone of this repository, install the new files and restart
+with them:
+
+```sh
+install -o root -g deploy -m 640 docker-compose.yml /opt/goftp/
+install -o root -g deploy -m 750 deploy/deploy.sh /opt/goftp/
+cd /opt/goftp && sudo -u deploy docker compose up -d --no-build
+```
+
+If goftp then cannot sign in (`docker compose logs goftp` says
+`password authentication failed for user "goftp_app"`), the role is
+missing or its password is not the one in `.env`; the old
+`docker-compose.yml` still works meanwhile.
+
 ## Development
 
 ```sh
@@ -804,5 +879,5 @@ GOFTP_TEST_DATABASE_URL="postgres://postgres:secret@localhost/goftp_test" go tes
 [CI](.github/workflows/ci.yml) runs these with Postgres on every pull request,
 along with gofmt, `go vet`, builds for Windows, macOS and FreeBSD,
 [govulncheck](https://go.dev/doc/security/vuln/) (also weekly) and a build
-of the Docker image for amd64 and arm64. For `main`, it publishes the image
-to `ghcr.io` and deploys it (see [Deploying](#deploying)).
+of the Docker image for amd64 and arm64 once those passed. For `main`, it
+publishes the image to `ghcr.io` and deploys it (see [Deploying](#deploying)).
