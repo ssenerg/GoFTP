@@ -774,6 +774,9 @@ func (s *Server) createShare(c fiber.Ctx, u *auth.User, form map[string]string, 
 	case errors.Is(err, auth.ErrBusy):
 		retryAfter(c, time.Second)
 		return fiber.ErrServiceUnavailable
+	case errors.Is(err, auth.ErrNotFound):
+		// The password changed, or the account went, while this was sent.
+		return fiber.ErrUnauthorized
 	case err != nil:
 		return err
 	}
