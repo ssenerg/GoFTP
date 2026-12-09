@@ -158,7 +158,9 @@ func (s *Service) dropHomeRules(username string) error {
 		if len(p) < 3 {
 			continue
 		}
-		if obj := strings.TrimPrefix(p[1], DenyPrefix); obj == home || strings.HasPrefix(obj, home+"/") {
+		// Compared as rules compare paths: spelled otherwise, it may be
+		// the same home.
+		if obj := strings.TrimSuffix(strings.TrimPrefix(p[1], DenyPrefix), "*"); s.within(path.Clean(obj), home) {
 			if _, err := s.enforcer.RemovePolicy(p[0], p[1], p[2]); err != nil {
 				return err
 			}

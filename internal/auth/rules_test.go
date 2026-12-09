@@ -2,6 +2,7 @@ package auth_test
 
 import (
 	"context"
+	"slices"
 	"strings"
 	"testing"
 
@@ -237,6 +238,38 @@ func TestFoldedRules(t *testing.T) {
 		}
 		if !allowed(alice, "/HOME/Alice/x") || !allowed(olga, "/docs/other") {
 			t.Error("folded rules allow too little")
+		}
+	})
+}
+
+// The rules for a deleted user's home go, spelled as they may be.
+func TestFoldedHomeRulesGoWithUser(t *testing.T) {
+	services(t, func(t *testing.T, svc *auth.Service) {
+		svc.SetHomes("/home")
+		svc.SetFold(strings.ToLower)
+		if _, err := svc.CreateUser(context.Background(), "dora", "user"); err != nil {
+			t.Fatal(err)
+		}
+		for _, obj := range []string{"/Home/Dora/*", "!/HOME/dora/x", "/home/dora/", "/home/dorab/*", "/home/*"} {
+			if _, err := svc.AddPolicy("user:erin", obj, auth.ActRead); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := svc.DeleteUser(context.Background(), "dora"); err != nil {
+			t.Fatal(err)
+		}
+		perms, _, err := svc.Policies()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var left []string
+		for _, p := range perms {
+			if p[0] == "user:erin" {
+				left = append(left, p[1])
+			}
+		}
+		if slices.Sort(left); strings.Join(left, " ") != "/home/* /home/dorab/*" {
+			t.Errorf("rules left: %v", left)
 		}
 	})
 }

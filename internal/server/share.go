@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/gofiber/fiber/v3"
@@ -211,8 +212,15 @@ func (s *Server) share(c fiber.Ctx) (*auth.Share, *shareView, string, bool, erro
 	}
 	view := &shareView{token: token, base: sharePrefix + token, Root: sharePrefix + token + "/", Folder: sh.IsDir, By: sh.Creator,
 		Expires: shownTime(sh.ExpiresAt), ExpiresISO: isoTime(sh.ExpiresAt)}
-	// Error pages offer the way back to the link's root.
-	c.Locals(shareKey, view)
+	// Error pages offer the way back to the link's root; whose it is shows
+	// once its password was given, as on its own pages.
+	shown := view
+	if !s.unlocked(c, sh, view) {
+		locked := *view
+		locked.By = ""
+		shown = &locked
+	}
+	c.Locals(shareKey, shown)
 	if sh.UsedUp() {
 		c.Locals(shareKey, nil)
 		return nil, nil, "", false, explain(fiber.ErrGone, usedUp)
@@ -249,16 +257,34 @@ func (s *Server) spendLink(c fiber.Ctx, sh *auth.Share) error {
 // touchLink notes that the link sh was opened, for its creator to see; at
 // most once a minute.
 func (s *Server) touchLink(c fiber.Ctx, sh *auth.Share) {
-	now := time.Now()
-	if last, ok := s.touched.Load(sh.ID); ok && now.Sub(last.(time.Time)) < time.Minute {
+	if !firstInMinute(&s.touched, sh.ID, time.Now()) {
 		return
 	}
-	s.touched.Store(sh.ID, now)
 	ctx, cancel := dbContext(c)
 	defer cancel()
 	if err := s.auth.TouchShare(ctx, sh); err != nil {
 		s.log.Warn("note link use", zap.Int64("share", sh.ID), zap.Error(err))
 	}
+}
+
+// firstInMinute reports whether the link id was not noted in m in the last
+// minute, and then notes it. Older notes are of no more use: they go at
+// most once a minute, or links that come and go would fill m.
+func firstInMinute(m *sync.Map, id int64, now time.Time) bool {
+	if last, ok := m.Load(id); ok && now.Sub(last.(time.Time)) < time.Minute {
+		return false
+	}
+	m.Store(id, now)
+	if last, ok := m.Load("swept"); !ok || now.Sub(last.(time.Time)) >= time.Minute {
+		m.Store("swept", now)
+		m.Range(func(k, v any) bool {
+			if now.Sub(v.(time.Time)) >= time.Minute {
+				m.Delete(k)
+			}
+			return true
+		})
+	}
+	return true
 }
 
 // shareRules let a link's visitors read what its creator may read and

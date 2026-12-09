@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -155,5 +156,20 @@ func TestPushNotifications(t *testing.T) {
 	resp, body := f.do(t, "GET", pushPath+"worker.js")
 	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Type") != "text/javascript; charset=utf-8" || !strings.Contains(body, "showNotification") {
 		t.Errorf("worker: %d %s", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+}
+
+// Links are noted at most once a minute, and their notes go when older.
+func TestFirstInMinute(t *testing.T) {
+	var m sync.Map
+	now := time.Now()
+	if !firstInMinute(&m, 1, now) || firstInMinute(&m, 1, now.Add(30*time.Second)) || !firstInMinute(&m, 1, now.Add(time.Minute)) {
+		t.Error("not once a minute")
+	}
+	firstInMinute(&m, 2, now.Add(3*time.Minute))
+	n := 0
+	m.Range(func(any, any) bool { n++; return true })
+	if _, ok := m.Load(int64(1)); ok || n != 2 {
+		t.Errorf("%d notes kept, the old one too: %v", n, ok)
 	}
 }

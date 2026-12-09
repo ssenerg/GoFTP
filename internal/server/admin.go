@@ -213,6 +213,9 @@ func (s *Server) rulesAction(c fiber.Ctx) error {
 		default:
 			return fiber.ErrBadRequest
 		}
+		if err := s.checkRulePath(obj); err != nil {
+			return fail(fiber.StatusBadRequest, err.Error()+".")
+		}
 		ok, err := s.auth.AddPolicy(sub, obj, act)
 		switch {
 		case err != nil:

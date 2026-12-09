@@ -136,6 +136,18 @@ func makeThumb(r io.ReadSeeker) ([]byte, string, error) {
 		if err != nil {
 			return nil, "", err
 		}
+		// The cost is of the frame readJPEGHeader read: refuse a file in
+		// which image/jpeg would decode another.
+		comps := 3
+		switch cfg.ColorModel {
+		case color.GrayModel:
+			comps = 1
+		case color.CMYKModel:
+			comps = 4
+		}
+		if h.width != cfg.Width || h.height != cfg.Height || h.comps != comps {
+			return nil, "", errNoThumb
+		}
 		orientation, cost = h.orientation, h.cost
 		if cfg.ColorModel == color.RGBAModel || cfg.ColorModel == color.CMYKModel {
 			cost += 4 * pixels // converted from its planes once decoded
@@ -208,6 +220,8 @@ func decodeCost(cfg image.Config, format string) int64 {
 type jpegHeader struct {
 	orientation int   // EXIF orientation, 1 to 8: how to turn it upright
 	cost        int64 // the memory image/jpeg takes to decode its planes
+
+	width, height, comps int // of its frame
 }
 
 // readJPEGHeader reads the markers of the JPEG in r up to its frame header,
@@ -220,11 +234,15 @@ func readJPEGHeader(r io.Reader) (jpegHeader, error) {
 		return h, errNoThumb
 	}
 	for {
-		// A marker is 0xFF, any number of times, and its code.
-		if _, err := io.ReadFull(r, b[:1]); err != nil || b[0] != 0xFF {
+		// A marker is 0xFF, any number of times, and its code. Read as
+		// image/jpeg reads them, or it may decode a frame not read here.
+		if _, err := io.ReadFull(r, b[:]); err != nil || b[0] != 0xFF {
 			return h, errNoThumb
 		}
-		m := b[0]
+		m := b[1]
+		if m == 0x00 {
+			continue // stray data to image/jpeg, not a marker
+		}
 		for m == 0xFF {
 			if _, err := io.ReadFull(r, b[:1]); err != nil {
 				return h, errNoThumb
@@ -262,6 +280,7 @@ func readJPEGHeader(r io.Reader) (jpegHeader, error) {
 				return h, errNoThumb
 			}
 			h.cost = cost
+			h.height, h.width, h.comps = int(binary.BigEndian.Uint16(seg[1:])), int(binary.BigEndian.Uint16(seg[3:])), int(seg[5])
 			return h, nil
 		case m >= 0xC3 && m <= 0xCF && m != 0xC4 && m != 0xC8 && m != 0xCC:
 			return h, errNoThumb // a kind of frame image/jpeg does not decode

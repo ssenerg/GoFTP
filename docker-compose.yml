@@ -1,5 +1,5 @@
 # Usage:
-#   cp .env.example .env && chmod 600 .env   # then set POSTGRES_PASSWORD
+#   cp .env.example .env && chmod 600 .env   # then set the two passwords
 #   docker compose up -d --build
 #   docker compose exec goftp goftp user add alice --role superadmin
 
@@ -14,15 +14,27 @@ x-logging: &logging
 
 services:
   postgres:
-    image: postgres:18-alpine
+    # Pinned by the digest of its multi-platform index, as the Dockerfile's
+    # images are: bump the digest with the tag.
+    image: postgres:18-alpine@sha256:4239b4eefbca93fc6c8acc998198c6fdccfdf74d1c05f4aebf882998bdc01411
     restart: unless-stopped
     logging: *logging
     environment:
       POSTGRES_DB: goftp
+      # The superuser, for administering the database. goftp signs in as
+      # goftp_app, which may change the goftp database only.
       POSTGRES_USER: goftp
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      GOFTP_DB_PASSWORD: ${GOFTP_DB_PASSWORD:?set GOFTP_DB_PASSWORD in .env; a database made before it was asked for needs the steps under Upgrading in the README first}
+    configs:
+      - source: goftp-app-role
+        target: /docker-entrypoint-initdb.d/goftp-app-role.sh
     volumes:
       - pgdata:/var/lib/postgresql
+    # Its entrypoint readies the data directory as root, then runs as the
+    # user postgres: it needs these, and nothing else.
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_READ_SEARCH, SETGID, SETUID]
     security_opt:
       - no-new-privileges:true
     healthcheck:
@@ -40,8 +52,8 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      GOFTP_DATABASE_URL: postgres://goftp@postgres:5432/goftp?sslmode=disable
-      PGPASSWORD: ${POSTGRES_PASSWORD}
+      GOFTP_DATABASE_URL: postgres://goftp_app@postgres:5432/goftp?sslmode=disable
+      PGPASSWORD: ${GOFTP_DB_PASSWORD:?set GOFTP_DB_PASSWORD in .env}
       GOFTP_UPLOAD_MAX_SIZE: ${GOFTP_UPLOAD_MAX_SIZE:-0}
       GOFTP_UPLOAD_MIN_FREE: ${GOFTP_UPLOAD_MIN_FREE:-1GiB}
       GOFTP_HOMES_QUOTA: ${GOFTP_HOMES_QUOTA:-0}
@@ -63,6 +75,16 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
+
+# Run by the postgres image when it makes the database, and never again:
+# goftp_app owns the goftp database, and so may make its tables.
+configs:
+  goftp-app-role:
+    content: |
+      psql -v ON_ERROR_STOP=1 -v password="$$GOFTP_DB_PASSWORD" --username "$$POSTGRES_USER" --dbname "$$POSTGRES_DB" <<'SQL'
+      CREATE ROLE goftp_app LOGIN PASSWORD :'password';
+      ALTER DATABASE goftp OWNER TO goftp_app;
+      SQL
 
 volumes:
   pgdata:
