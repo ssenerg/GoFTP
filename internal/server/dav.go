@@ -716,7 +716,7 @@ func (s *Server) replacing(c fiber.Ctx, dst string, isDir bool, do func() error)
 		return err
 	}
 	defer dir.Close()
-	realPath := path.Join(realDir, name)
+	realPath := s.realEntry(dir, realDir, name)
 	if info.IsDir() != isDir {
 		return explain(fiber.ErrConflict, name+" changed meanwhile: try again.")
 	}
