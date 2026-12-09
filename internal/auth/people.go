@@ -34,8 +34,9 @@ const MaxFolderShares = 200
 // ShareFolder shares the folder at path, which really is owner's home or in
 // it, with the user username (ErrNotFound if there is none), to read or with
 // write to change, for ttl or with 0 until it is stopped; sharing it with
-// them again changes how and for how long. It does not check that the
-// folder exists.
+// them again changes how and for how long; ErrNotFound too if owner
+// changed password since owner was read (see CreateShare). It does not
+// check that the folder exists.
 func (s *Service) ShareFolder(ctx context.Context, owner *User, path, username string, write bool, ttl time.Duration) (*FolderShare, error) {
 	home := s.HomeOf(owner.Username)
 	if home == "" || !s.within(path, home) {
@@ -64,7 +65,7 @@ func (s *Service) ShareFolder(ctx context.Context, owner *User, path, username s
 	if ttl > 0 {
 		fs.ExpiresAt = time.Now().Add(ttl)
 	}
-	if err := s.store.ShareFolder(ctx, fs); err != nil {
+	if err := s.store.ShareFolder(ctx, fs, owner.PasswordHash); err != nil {
 		return nil, err
 	}
 	return fs, nil

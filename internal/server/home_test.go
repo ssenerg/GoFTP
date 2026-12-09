@@ -148,7 +148,7 @@ func TestHomeOfDeletedUser(t *testing.T) {
 
 	// Deleting her moves her home to the trash, which superadmins see,
 	// but not what is in it.
-	resp, _ = post(t, super, usersPath, "action=delete&user=dora", "Accept", "text/html")
+	resp, _ = post(t, super, usersPath, "action=delete&user=dora&"+superPassword(), "Accept", "text/html")
 	expectStatus(t, resp, http.StatusSeeOther)
 	if got := resp.Header.Get("Location"); got != usersPath+"?done=deleted-home" {
 		t.Errorf("Location %q", got)
@@ -279,7 +279,7 @@ func TestTrashOfReusedName(t *testing.T) {
 	resp, _ = dora.do(t, "DELETE", "/home/dora/diary.txt")
 	expectStatus(t, resp, http.StatusNoContent)
 	diary := resp.Header.Get(trashIDsHeader)
-	resp, _ = post(t, super, usersPath, "action=delete&user=dora")
+	resp, _ = post(t, super, usersPath, "action=delete&user=dora&"+superPassword())
 	expectStatus(t, resp, http.StatusSeeOther)
 
 	dora.token = ta.addUser(t, "dora", "user")
@@ -351,7 +351,7 @@ func TestHomeRulesGoWithUser(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	resp, _ := post(t, f.as("superadmin"), usersPath, "action=delete&user=dora")
+	resp, _ := post(t, f.as("superadmin"), usersPath, "action=delete&user=dora&"+superPassword())
 	expectStatus(t, resp, http.StatusSeeOther)
 	perms, _, err := ta.svc.Policies()
 	if err != nil {
@@ -398,7 +398,7 @@ func TestDeleteUserWithTrashOff(t *testing.T) {
 	if _, body := super.do(t, "GET", usersPath); !strings.Contains(body, "Their home and everything in it go too.") {
 		t.Error("the confirmation does not say the home goes for good")
 	}
-	resp, _ = post(t, super, usersPath, "action=delete&user=dora", "Accept", "text/html")
+	resp, _ = post(t, super, usersPath, "action=delete&user=dora&"+superPassword(), "Accept", "text/html")
 	if got := resp.Header.Get("Location"); got != usersPath+"?done=deleted-all" {
 		t.Errorf("Location %q", got)
 	}

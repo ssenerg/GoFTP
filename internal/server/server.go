@@ -159,7 +159,7 @@ func New(cfg *config.Config, log *zap.Logger, authSvc *auth.Service) (*Server, e
 		HSTSExcludeSubdomains: true,
 	}))
 	if cfg.Limiter.MaxFailures > 0 {
-		s.limiter = newRateLimiter(cfg.Limiter.MaxFailures, cfg.Limiter.Window)
+		s.limiter = newClientLimiter(cfg.Limiter.MaxFailures, cfg.Limiter.Window)
 	}
 	s.signIns = newRateLimiter(signInsPerMinute, time.Minute)
 	s.shareGuesses = newRateLimiter(shareGuessesPerMinute, time.Minute)

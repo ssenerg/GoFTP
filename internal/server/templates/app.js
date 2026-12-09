@@ -145,7 +145,7 @@
       error.hidden = true;
       submit.disabled = true;
       try {
-        const { options, token } = await postJSON("/.auth/passkeys", { action: "begin", password: addPasskey.elements.password.value });
+        const { options, token } = await postJSON("/.auth/passkeys", { action: "begin", password: addPasskey.elements.password.value, code: addPasskey.elements.code?.value });
         const cred = await navigator.credentials.create({ publicKey: creationOptions(options.publicKey) });
         await postJSON("/.auth/passkeys", { action: "finish", token, name: addPasskey.elements.name.value, credential: credentialJSON(cred) });
         location.assign("/.auth/passkeys?done=added");

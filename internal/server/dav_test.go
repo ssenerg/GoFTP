@@ -48,7 +48,7 @@ func davAs(t *testing.T, f *fixture, name string) *davClient {
 	if err != nil {
 		t.Fatal(err)
 	}
-	password, _, err := f.auth.svc.CreateAppPassword(t.Context(), u, "test", testPassword(name))
+	password, _, err := f.auth.svc.CreateAppPassword(t.Context(), u, "test", testPassword(name), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestDavSignIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	password, _, err := svc.CreateAppPassword(ctx, u, "laptop", testPassword(name))
+	password, _, err := svc.CreateAppPassword(ctx, u, "laptop", testPassword(name), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +211,7 @@ func TestDavSignIn(t *testing.T) {
 	}
 
 	// Revoked ones stop working, and so do all once the password changes.
-	revoked, ap, err := svc.CreateAppPassword(ctx, u, "phone", testPassword(name))
+	revoked, ap, err := svc.CreateAppPassword(ctx, u, "phone", testPassword(name), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +237,7 @@ func TestDavSignIn(t *testing.T) {
 	if u, err = svc.UserNamed(ctx, name); err != nil {
 		t.Fatal(err)
 	}
-	fresh, _, err := svc.CreateAppPassword(ctx, u, "new laptop", "another long password")
+	fresh, _, err := svc.CreateAppPassword(ctx, u, "new laptop", "another long password", "")
 	if err != nil {
 		t.Fatal(err)
 	}

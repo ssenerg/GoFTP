@@ -170,15 +170,20 @@ func (s *PgStore) AppPasswordUser(ctx context.Context, username string, tokenHas
 	return &u, nil
 }
 
-func (s *PgStore) ShareFolder(ctx context.Context, fs *FolderShare) error {
+func (s *PgStore) ShareFolder(ctx context.Context, fs *FolderShare, passwordHash string) error {
 	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		// The row lock serializes an owner's shares, so they cannot exceed
-		// the limit together.
-		if _, err := tx.Exec(ctx, "SELECT 1 FROM users WHERE id = $1 FOR UPDATE", fs.OwnerID); err != nil {
+		// the limit together, and orders this against SetPassword, as in
+		// CreateSession.
+		tag, err := tx.Exec(ctx, "SELECT 1 FROM users WHERE id = $1 AND password_hash = $2 FOR UPDATE", fs.OwnerID, passwordHash)
+		if err != nil {
 			return err
 		}
+		if tag.RowsAffected() == 0 {
+			return ErrNotFound
+		}
 		var n int
-		err := tx.QueryRow(ctx, `SELECT count(*) FROM folder_shares WHERE owner_id = $1 AND NOT (path = $2 AND user_id = $3)
+		err = tx.QueryRow(ctx, `SELECT count(*) FROM folder_shares WHERE owner_id = $1 AND NOT (path = $2 AND user_id = $3)
 			AND `+unexpired, fs.OwnerID, fs.Path, fs.UserID).Scan(&n)
 		if err != nil {
 			return err
@@ -292,10 +297,10 @@ func (s *PgStore) SetTwoFactorPending(ctx context.Context, userID int64, secret 
 	return err
 }
 
-func (s *PgStore) EnableTwoFactor(ctx context.Context, userID int64, secret []byte, step int64, hashes [][]byte) error {
+func (s *PgStore) EnableTwoFactor(ctx context.Context, userID int64, passwordHash string, secret []byte, step int64, hashes [][]byte) error {
 	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		tag, err := tx.Exec(ctx, `UPDATE users SET totp_secret = totp_pending, totp_pending = NULL, totp_step = $3
-			WHERE id = $1 AND totp_pending = $2 AND totp_secret IS NULL`, userID, secret, step)
+			WHERE id = $1 AND totp_pending = $2 AND totp_secret IS NULL AND password_hash = $4`, userID, secret, step, passwordHash)
 		if err != nil {
 			return err
 		}
@@ -438,14 +443,19 @@ func (s *PgStore) DeleteUser(ctx context.Context, userID int64) error {
 // maxUserSessions bounds the sessions a single user can pile up.
 const maxUserSessions = 100
 
-func (s *PgStore) CreateSession(ctx context.Context, tokenHash []byte, u *User, expires time.Time, from Client) error {
+func (s *PgStore) CreateSession(ctx context.Context, tokenHash []byte, u *User, expires time.Time, from Client, passkeyID int64) error {
 	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		// The row lock orders this against SetPassword: either its update
 		// comes first and the hash no longer matches, or its deletion of
 		// the user's sessions sees this one.
-		tag, err := tx.Exec(ctx, `INSERT INTO sessions (token_hash, user_id, expires_at, user_agent, ip)
-			SELECT $1, id, $3, $5, $6 FROM users WHERE id = $2 AND password_hash = $4 FOR SHARE`,
-			tokenHash, u.ID, expires, u.PasswordHash, from.Agent, from.IP)
+		tag, err := tx.Exec(ctx, `INSERT INTO sessions (token_hash, user_id, expires_at, user_agent, ip, passkey_id)
+			SELECT $1, id, $3, $5, $6, nullif($7::bigint, 0) FROM users WHERE id = $2 AND password_hash = $4 FOR SHARE`,
+			tokenHash, u.ID, expires, u.PasswordHash, from.Agent, from.IP, passkeyID)
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "23503" {
+			// The passkey was deleted meanwhile.
+			return ErrNotFound
+		}
 		if err != nil {
 			return err
 		}
@@ -609,12 +619,13 @@ func scanShare(row pgx.Row) (*Share, error) {
 	return &sh, err
 }
 
-func (s *PgStore) CreateShare(ctx context.Context, tokenHash []byte, sh *Share) error {
+func (s *PgStore) CreateShare(ctx context.Context, tokenHash []byte, sh *Share, passwordHash string) error {
 	return pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		// The row lock serializes a user's links, so they cannot exceed
-		// the limit together.
+		// the limit together, and orders this against SetPassword, as in
+		// CreateSession.
 		var id int64
-		err := tx.QueryRow(ctx, "SELECT id FROM users WHERE id = $1 FOR UPDATE", sh.CreatedBy).Scan(&id)
+		err := tx.QueryRow(ctx, "SELECT id FROM users WHERE id = $1 AND password_hash = $2 FOR UPDATE", sh.CreatedBy, passwordHash).Scan(&id)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}

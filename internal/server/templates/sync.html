@@ -47,7 +47,10 @@
       <label class="field"><span>Your password</span>
         <span class="pw"><input type="password" name="password" autocomplete="current-password" required></span>
       </label>
-      <button type="submit" class="btn primary">Create</button>
+      {{if .TwoFactor}}<label class="field"><span>Code from your app, or a recovery code</span>
+        <input name="code" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" maxlength="16" required>
+      </label>
+      {{end}}<button type="submit" class="btn primary">Create</button>
     </form>
   </section>
 

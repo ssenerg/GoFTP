@@ -257,7 +257,11 @@ func TestFolderSharing(t *testing.T) {
 	if !strings.Contains(body, `<span class="cell-label">Until </span><time datetime="`) {
 		t.Errorf("until on the Shared page: %s", body)
 	}
-	if _, err := ta.svc.ShareFolder(t.Context(), &auth.User{ID: idOf(t, ta, "dora"), Username: "dora"}, "/home/dora/other", "erin", false,
+	owner, err := ta.svc.UserNamed(t.Context(), "dora")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ta.svc.ShareFolder(t.Context(), owner, "/home/dora/other", "erin", false,
 		50*time.Millisecond); err != nil {
 		t.Fatal(err)
 	}

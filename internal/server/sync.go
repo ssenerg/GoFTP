@@ -29,6 +29,7 @@ type syncData struct {
 	Username       string
 	Apps           []appRow
 	Max            int
+	TwoFactor      bool // making an app password takes a code too
 	Created        *createdApp
 	Notice         string
 	Error          string
@@ -62,7 +63,7 @@ func (s *Server) renderSync(c fiber.Ctx, status int, notice, failure string, cre
 		return err
 	}
 	data := syncData{page: s.page(c, "Sync"), SiteURL: c.BaseURL() + davPrefix + "/", Path: davPrefix + "/",
-		Insecure: !c.Secure(), Username: u.Username, Max: auth.MaxAppPasswords, Created: created, Notice: notice, Error: failure}
+		Insecure: !c.Secure(), Username: u.Username, Max: auth.MaxAppPasswords, TwoFactor: u.TwoFactor, Created: created, Notice: notice, Error: failure}
 	if home := s.homeOf(u); home != "" {
 		data.Home, data.Path = true, davHref(home, true)
 	}
@@ -83,7 +84,8 @@ func (s *Server) renderSync(c fiber.Ctx, status int, notice, failure string, cre
 // syncAction makes and revokes app passwords:
 //
 //	action=create&name=NAME&password=PW  a new app password for the app
-//	                                     NAME, shown once
+//	                                     NAME, shown once; with two-factor
+//	                                     sign-in, also &code=CODE
 //	action=revoke&id=ID                  ends the app password ID
 //
 // e.g. curl -H "Authorization: Bearer $TOKEN" -d action=create -d name=rclone -d password=... https://host/.sync/
@@ -106,7 +108,10 @@ func (s *Server) syncAction(c fiber.Ctx) error {
 			retryAfter(c, wait)
 			return s.syncFailure(c, html, explain(fiber.ErrTooManyRequests, tooMany))
 		}
-		password, ap, err := s.auth.CreateAppPassword(ctx, u, form["name"], form["password"])
+		password, ap, err := s.auth.CreateAppPassword(ctx, u, form["name"], form["password"], form["code"])
+		if status, msg, ok := s.codeRefused(c, u, err); ok {
+			return s.syncFailure(c, html, explain(fiber.NewError(status), msg))
+		}
 		switch {
 		case errors.Is(err, auth.ErrInvalid):
 			check.refund()

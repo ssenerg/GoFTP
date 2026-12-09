@@ -32,15 +32,15 @@ const maxAppPasswordName = 64
 const appPasswordLength = 24
 
 // CreateAppPassword makes an app password named name for u, after checking
-// their password, and returns it: it is not kept, so it can only be shown
-// now. The password keeps a stolen session from becoming an app password,
-// which would outlive it.
-func (s *Service) CreateAppPassword(ctx context.Context, u *User, name, password string) (string, *AppPassword, error) {
+// their password and code (see checkPasswordAndCode), and returns it: it is
+// not kept, so it can only be shown now. The password keeps a stolen
+// session from becoming an app password, which would outlive it.
+func (s *Service) CreateAppPassword(ctx context.Context, u *User, name, password, code string) (string, *AppPassword, error) {
 	name = strings.TrimSpace(name)
 	if name == "" || utf8.RuneCountInString(name) > maxAppPasswordName || strings.ContainsFunc(name, unicode.IsControl) {
 		return "", nil, fmt.Errorf("%w: name it in up to %d characters", ErrInvalid, maxAppPasswordName)
 	}
-	if err := s.checkPasswordOf(ctx, u, password); err != nil {
+	if err := s.checkPasswordAndCode(ctx, u, password, code); err != nil {
 		return "", nil, err
 	}
 	raw := strings.ToLower(rand.Text()[:appPasswordLength])
