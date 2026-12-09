@@ -256,6 +256,18 @@ func TestTwoFactorGuardsLastingAccess(t *testing.T) {
 	if resp.StatusCode != http.StatusOK || start.Token == "" {
 		t.Errorf("a passkey with a code: %d %s", resp.StatusCode, body)
 	}
+
+	// A new password ends everything else, so it takes a code too.
+	if _, body := dora.do(t, "GET", passwordPath, html...); !strings.Contains(body, `name="code"`) {
+		t.Error("changing the password asks no code")
+	}
+	change := "current_password=" + url.QueryEscape(password) + "&new_password=a+brand+new+password&confirm_password=a+brand+new+password"
+	if resp, body := post(t, dora, passwordPath, change, html...); resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "The code is wrong") {
+		t.Errorf("a new password without a code: %d", resp.StatusCode)
+	}
+	if resp, _ := post(t, dora, passwordPath, change+"&code="+codes[1], html...); resp.StatusCode != http.StatusSeeOther {
+		t.Errorf("a new password with a code: %d", resp.StatusCode)
+	}
 }
 
 // Wrong codes count against the client's budget, as wrong passwords do.

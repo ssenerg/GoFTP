@@ -224,7 +224,7 @@ func TestDavSignIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ChangePassword(ctx, sess.User, testPassword(name), "another long password"); err != nil {
+	if _, err := svc.ChangePassword(ctx, sess.User, testPassword(name), "", "another long password"); err != nil {
 		t.Fatal(err)
 	}
 	resp, body = propfind(basicAuthHeader(name, password))

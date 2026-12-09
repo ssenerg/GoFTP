@@ -406,6 +406,7 @@ type authPage struct {
 	Next     string
 	Username string
 	Forced   bool
+	Code     bool // changing the password takes a two-factor code too
 	// Challenge is set when signing in waits for a two-factor code.
 	Challenge string
 }
@@ -528,6 +529,7 @@ func (s *Server) passwordPage(c fiber.Ctx) error {
 		page:   s.page(c, "Change password"),
 		Next:   safeNext(c.Query("next")),
 		Forced: sess.user.MustChangePassword,
+		Code:   sess.user.TwoFactor && !sess.user.MustChangePassword,
 	})
 }
 
@@ -547,6 +549,7 @@ func (s *Server) changePassword(c fiber.Ctx) error {
 		}
 		return s.render(c, status, "password", authPage{
 			page: s.page(c, "Change password"), Error: msg, Next: next, Forced: sess.user.MustChangePassword,
+			Code: sess.user.TwoFactor && !sess.user.MustChangePassword,
 		})
 	}
 	current, password := form["current_password"], form["new_password"]
@@ -561,7 +564,10 @@ func (s *Server) changePassword(c fiber.Ctx) error {
 	}
 	ctx, cancel := dbContext(c)
 	defer cancel()
-	changed, err := s.auth.ChangePassword(ctx, sess.user, current, password)
+	changed, err := s.auth.ChangePassword(ctx, sess.user, current, form["code"], password)
+	if status, msg, ok := s.codeRefused(c, sess.user, err); ok {
+		return fail(status, msg)
+	}
 	switch {
 	case errors.Is(err, auth.ErrInvalidCredentials):
 		s.log.Warn("password change failed", zap.String("ip", c.IP()), zap.String("user", sess.user.Username))

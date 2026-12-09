@@ -185,18 +185,20 @@ func (s *Service) Logout(ctx context.Context, token string) error {
 	return s.store.DeleteSession(ctx, tokenHash(token))
 }
 
-// ChangePassword replaces u's password after checking the current one. All
-// of u's sessions end and a new one starts.
-func (s *Service) ChangePassword(ctx context.Context, u *User, current, next string) (*Session, error) {
-	if len(current) > MaxPasswordLength {
-		return nil, errWrongPassword
+// ChangePassword replaces u's password after checking the current one and,
+// with two-factor sign-in on, code (see CheckPasswordAndCode): a new
+// password ends all else, so a phished password and session must not do it.
+// A temporary password takes no code, as signing in with it just took one.
+// All of u's sessions end and a new one starts.
+func (s *Service) ChangePassword(ctx context.Context, u *User, current, code, next string) (*Session, error) {
+	var err error
+	if u.MustChangePassword {
+		err = s.CheckPasswordOf(ctx, u, current)
+	} else {
+		err = s.CheckPasswordAndCode(ctx, u, current, code)
 	}
-	ok, err := s.verify(ctx, u, current)
 	if err != nil {
 		return nil, err
-	}
-	if !ok {
-		return nil, errWrongPassword
 	}
 	if err := CheckPassword(u.Username, next); err != nil {
 		return nil, err

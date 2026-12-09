@@ -145,7 +145,7 @@ func TestShares(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := svc.ChangePassword(ctx, sess.User, temp, "a long new password"); err != nil {
+		if _, err := svc.ChangePassword(ctx, sess.User, temp, "", "a long new password"); err != nil {
 			t.Fatal(err)
 		}
 		// A request under way when the password changed makes none.

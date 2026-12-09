@@ -71,9 +71,12 @@ Superadmins manage users and access rules in the browser, under **Users and
 rules** in their account menu (`/.admin/`). Adding a user or resetting a
 password shows a temporary password once, for you to pass on. Changing
 users there (adding one, a new password, turning two-factor sign-in off, a
-role, deleting one; all but home quotas) takes the superadmin's own
-password too, in the form field `password` for scripts, so that a stolen
-session alone cannot make a superadmin or take an account over. The page
+role, deleting one; all but home quotas) and adding or removing rules
+takes the superadmin's own password too and, if they sign in with
+two-factor, a code (form fields `password` and `code` for scripts), so
+that neither a stolen session nor a phished password with it can make a
+superadmin, open everything to everyone or take an account over. These
+checks count as sign-ins: up to 30 a minute. The page
 leaves the signed-in superadmin's own account alone, so nobody locks
 themselves out there; another superadmin or the command line can change it.
 
@@ -126,7 +129,8 @@ new ones replace them, given the password and a code. Codes are TOTP (RFC 6238: 
 digits, 30 seconds, SHA-1, as apps expect), accepted 30 seconds early or
 late, and none works twice. Setting it up takes the password too, so that
 a stolen session cannot lock its user out, and turning it off, new recovery
-codes, a passkey or an app password take the password and a code, so that
+codes, a passkey, an app password or a new password take the password
+and a code, so that
 a phishing page that got the password and a session cannot make itself a
 way in that lasts; a setup not finished within 15 minutes has to start
 again. Wrong
@@ -316,8 +320,9 @@ with `code` (answering with the `recovery_codes` and a new `token`), and
 off with `action=off`, `password` and `code`, all on `POST
 /.auth/two-factor`.
 
-A temporary password is changed with `POST /.auth/password`
-(`{"current_password":"...","new_password":"..."}`), which returns a new
+A password is changed with `POST /.auth/password`
+(`{"current_password":"...","new_password":"..."}`, and `"code"` with
+two-factor sign-in unless the password is temporary), which returns a new
 token. `POST /.auth/logout` ends the session. Sessions last
 `auth.session_ttl` (12h).
 
@@ -853,7 +858,7 @@ database owns, so each table goes by hand, with its indexes and
 sequences):
 
 ```sh
-echo "GOFTP_DB_PASSWORD=$(openssl rand -hex 24)" >> .env
+printf '\nGOFTP_DB_PASSWORD=%s\n' "$(openssl rand -hex 24)" >> .env
 docker compose exec -T postgres psql -U goftp -d goftp -v ON_ERROR_STOP=1 \
   -v password="$(sed -n 's/^GOFTP_DB_PASSWORD=//p' .env)" <<'SQL'
 CREATE ROLE goftp_app LOGIN PASSWORD :'password';

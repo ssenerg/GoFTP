@@ -76,15 +76,15 @@ func TestSignUpAndFirstLogin(t *testing.T) {
 			}
 		}
 
-		if _, err := svc.ChangePassword(ctx, sess.User, "wrong", "a fine new password"); !errors.Is(err, auth.ErrInvalidCredentials) {
+		if _, err := svc.ChangePassword(ctx, sess.User, "wrong", "", "a fine new password"); !errors.Is(err, auth.ErrInvalidCredentials) {
 			t.Errorf("wrong current password: %v", err)
 		}
 		for _, next := range []string{"short", temp} {
-			if _, err := svc.ChangePassword(ctx, sess.User, temp, next); !errors.Is(err, auth.ErrWeakPassword) {
+			if _, err := svc.ChangePassword(ctx, sess.User, temp, "", next); !errors.Is(err, auth.ErrWeakPassword) {
 				t.Errorf("new password %q: %v", next, err)
 			}
 		}
-		changed, err := svc.ChangePassword(ctx, sess.User, temp, "a fine new password")
+		changed, err := svc.ChangePassword(ctx, sess.User, temp, "", "a fine new password")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -256,7 +256,7 @@ func TestPasswordChangeEndsConcurrentLogins(t *testing.T) {
 			t.Fatal(err)
 		}
 		const leaked = "leaked old password"
-		if sess, err = svc.ChangePassword(ctx, sess.User, temp, leaked); err != nil {
+		if sess, err = svc.ChangePassword(ctx, sess.User, temp, "", leaked); err != nil {
 			t.Fatal(err)
 		}
 
@@ -278,7 +278,7 @@ func TestPasswordChangeEndsConcurrentLogins(t *testing.T) {
 			})
 		}
 		time.Sleep(200 * time.Millisecond)
-		if _, err := svc.ChangePassword(ctx, sess.User, leaked, "a brand new password"); err != nil {
+		if _, err := svc.ChangePassword(ctx, sess.User, leaked, "", "a brand new password"); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(200 * time.Millisecond)
@@ -307,7 +307,7 @@ func TestTemporaryPasswordSlips(t *testing.T) {
 	if err != nil {
 		t.Fatalf("sloppy temporary password: %v", err)
 	}
-	if _, err := svc.ChangePassword(ctx, sess.User, sloppy, "Chosen Password 1"); err != nil {
+	if _, err := svc.ChangePassword(ctx, sess.User, sloppy, "", "Chosen Password 1"); err != nil {
 		t.Fatalf("change with a sloppy temporary password: %v", err)
 	}
 	for _, pw := range []string{"chosen password 1", " Chosen Password 1", temp} {

@@ -543,7 +543,7 @@ func TestLinksIntoHomeEndWithUser(t *testing.T) {
 	resp, _ := dora.send(t, "PUT", "/home/dora/a.txt", strings.NewReader("a"))
 	expectStatus(t, resp, http.StatusCreated)
 	createLink(t, admin, url.Values{"path": {"/home/dora/a.txt"}})
-	resp, _ = post(t, f.as("superadmin"), usersPath, "action=delete&user=dora")
+	resp, _ = post(t, f.as("superadmin"), usersPath, "action=delete&user=dora&"+superPassword())
 	expectStatus(t, resp, http.StatusSeeOther)
 	if n := links(); n != 0 {
 		t.Errorf("%d links left into a deleted user's home", n)
@@ -567,7 +567,7 @@ func TestRuleForFolderWithoutSlash(t *testing.T) {
 	f := newFixtureWith(t, ta)
 	f.write(t, "hr/pay.txt", "p")
 	add := func(path string) (*http.Response, string) {
-		return post(t, f.as("superadmin"), rulesPath, "action=add&subject=user&act=read&effect=deny&path="+url.QueryEscape(path), "Accept", "text/html")
+		return post(t, f.as("superadmin"), rulesPath, "action=add&subject=user&act=read&effect=deny&"+superPassword()+"&path="+url.QueryEscape(path), "Accept", "text/html")
 	}
 	if resp, body := add("/hr"); resp.StatusCode != http.StatusBadRequest || !strings.Contains(body, "!/hr/* (it and everything in it) or !/hr/ (its listing only)") {
 		t.Errorf("rule for /hr: %d %s", resp.StatusCode, body)

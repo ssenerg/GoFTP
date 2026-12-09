@@ -430,10 +430,10 @@ func (s *Service) ConfirmTwoFactor(ctx context.Context, u *User, code string) ([
 }
 
 // NewRecoveryCodes replaces u's recovery codes, after checking their
-// password and code (see checkPasswordAndCode), and returns them: they are
+// password and code (see CheckPasswordAndCode), and returns them: they are
 // not kept. ErrInvalid if two-factor sign-in is off.
 func (s *Service) NewRecoveryCodes(ctx context.Context, u *User, password, code string) ([]string, error) {
-	if err := s.checkPasswordAndCode(ctx, u, password, code); err != nil {
+	if err := s.CheckPasswordAndCode(ctx, u, password, code); err != nil {
 		return nil, err
 	}
 	codes, hashes := newRecoveryCodes()
@@ -448,9 +448,9 @@ func (s *Service) NewRecoveryCodes(ctx context.Context, u *User, password, code 
 }
 
 // DisableTwoFactor turns two-factor sign-in off for u, after checking their
-// password and code (see checkPasswordAndCode).
+// password and code (see CheckPasswordAndCode).
 func (s *Service) DisableTwoFactor(ctx context.Context, u *User, password, code string) error {
-	if err := s.checkPasswordAndCode(ctx, u, password, code); err != nil {
+	if err := s.CheckPasswordAndCode(ctx, u, password, code); err != nil {
 		return err
 	}
 	return s.store.DisableTwoFactor(ctx, u.ID)
@@ -470,13 +470,13 @@ func (s *Service) ResetTwoFactor(ctx context.Context, username string) (bool, er
 	return true, s.store.DisableTwoFactor(ctx, u.ID)
 }
 
-// checkPasswordAndCode checks the password of the signed-in u and, if they
+// CheckPasswordAndCode checks the password of the signed-in u and, if they
 // have two-factor sign-in, code, as signing in does: a password and a
 // stolen session, which a phishing proxy gets, must not make a way in that
 // lasts (a passkey, an app password, recovery codes) or turn the code off.
 // A wrong code is ErrWrongCode, also when there is none; after too many, a
 // *CodesRefused.
-func (s *Service) checkPasswordAndCode(ctx context.Context, u *User, password, code string) error {
+func (s *Service) CheckPasswordAndCode(ctx context.Context, u *User, password, code string) error {
 	if err := s.CheckPasswordOf(ctx, u, password); err != nil {
 		return err
 	}

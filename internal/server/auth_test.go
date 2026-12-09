@@ -56,7 +56,7 @@ func (ta *testAuth) addUser(tb testing.TB, name, role string) string {
 	if err == nil {
 		var sess *auth.Session
 		if sess, err = ta.svc.Login(ctx, name, temp); err == nil {
-			if sess, err = ta.svc.ChangePassword(ctx, sess.User, temp, testPassword(name)); err == nil {
+			if sess, err = ta.svc.ChangePassword(ctx, sess.User, temp, "", testPassword(name)); err == nil {
 				return sess.Token
 			}
 		}

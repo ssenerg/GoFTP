@@ -179,12 +179,12 @@ func (s *Service) DeletePasskey(ctx context.Context, u *User, id int64) error {
 }
 
 // BeginPasskey starts making a passkey for u at site, after checking their
-// password and code (see checkPasswordAndCode). It returns the options for
+// password and code (see CheckPasswordAndCode). It returns the options for
 // the browser's navigator.credentials.create, as JSON, and a token that
 // FinishPasskey takes with the browser's answer. ErrTooMany if u has
 // MaxPasskeys.
 func (s *Service) BeginPasskey(ctx context.Context, u *User, password, code string, site Site) ([]byte, string, error) {
-	if err := s.checkPasswordAndCode(ctx, u, password, code); err != nil {
+	if err := s.CheckPasswordAndCode(ctx, u, password, code); err != nil {
 		return nil, "", err
 	}
 	keys, err := s.store.Passkeys(ctx, u.ID)

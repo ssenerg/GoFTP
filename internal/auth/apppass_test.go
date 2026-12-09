@@ -123,7 +123,7 @@ func TestAppPasswords(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := svc.ChangePassword(ctx, sess.User, temp, "a long new password"); err != nil {
+		if _, err := svc.ChangePassword(ctx, sess.User, temp, "", "a long new password"); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := svc.AppPasswordUser(ctx, "dora", phone); !errors.Is(err, auth.ErrNotFound) {
