@@ -33,6 +33,7 @@ type passkeyRequest struct {
 	Token      string          `json:"token"`
 	Name       string          `json:"name"`
 	Password   string          `json:"password"`
+	Code       string          `json:"code"` // with two-factor sign-in
 	Next       string          `json:"next"`
 	Credential json.RawMessage `json:"credential"`
 }
@@ -130,9 +131,10 @@ func (s *Server) passkeyLogin(c fiber.Ctx) error {
 
 type passkeysPage struct {
 	page
-	Keys   []passkeyView
-	Notice string
-	Error  string
+	Keys      []passkeyView
+	TwoFactor bool // adding one takes a code too
+	Notice    string
+	Error     string
 }
 
 type passkeyView struct {
@@ -144,7 +146,7 @@ type passkeyView struct {
 
 var passkeyNotices = map[string]string{
 	"added":   "The passkey was added: it signs you in on this site, without your password.",
-	"deleted": "The passkey was deleted. Remove it from the device too, under its passwords or passkeys.",
+	"deleted": "The passkey was deleted, and where it signed you in you are signed out. Remove it from the device too, under its passwords or passkeys.",
 }
 
 func (s *Server) passkeysPage(c fiber.Ctx) error {
@@ -161,7 +163,7 @@ func (s *Server) renderPasskeys(c fiber.Ctx, status int, notice, failure string)
 	if err != nil {
 		return err
 	}
-	data := passkeysPage{page: s.page(c, "Passkeys"), Notice: notice, Error: failure}
+	data := passkeysPage{page: s.page(c, "Passkeys"), TwoFactor: userOf(c).TwoFactor, Notice: notice, Error: failure}
 	for _, k := range keys {
 		v := passkeyView{ID: k.ID, Name: k.Name, Created: shownTime(k.CreatedAt), CreatedISO: isoTime(k.CreatedAt)}
 		if !k.LastUsedAt.IsZero() {
@@ -174,11 +176,15 @@ func (s *Server) renderPasskeys(c fiber.Ctx, status int, notice, failure string)
 
 // passkeysAction makes and deletes the visitor's passkeys:
 //
-//	{"action": "begin", "password": ...}             the options for
-//	                                                 navigator.credentials.create
+//	{"action": "begin", "password": ...,             the options for
+//	 "code": ...}                                    navigator.credentials.create;
+//	                                                 code only with two-factor
+//	                                                 sign-in
 //	{"action": "finish", "token": ..., "name": ...,  makes the passkey of what
 //	 "credential": ...}                              it answered
-//	action=delete&id=ID                              deletes the passkey ID
+//	action=delete&id=ID                              deletes the passkey ID,
+//	                                                 which signs out the
+//	                                                 sessions it signed in
 func (s *Server) passkeysAction(c fiber.Ctx) error {
 	u := userOf(c)
 	if u == nil {
@@ -207,7 +213,10 @@ func (s *Server) passkeysAction(c fiber.Ctx) error {
 			retryAfter(c, wait)
 			return explain(fiber.ErrTooManyRequests, tooMany)
 		}
-		options, token, err := s.auth.BeginPasskey(ctx, u, req.Password, siteOf(c))
+		options, token, err := s.auth.BeginPasskey(ctx, u, req.Password, req.Code, siteOf(c))
+		if status, msg, ok := s.codeRefused(c, u, err); ok {
+			return explain(fiber.NewError(status), msg)
+		}
 		switch {
 		case errors.Is(err, auth.ErrInvalidCredentials):
 			s.log.Warn("passkey refused: wrong password", zap.String("ip", c.IP()), zap.String("user", u.Username))

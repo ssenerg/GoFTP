@@ -50,7 +50,7 @@ func TestPgSessions(t *testing.T) {
 	}
 
 	expired := tokenHash()
-	if err := st.CreateSession(ctx, expired, dave, time.Now().Add(-time.Minute), auth.Client{}); err != nil {
+	if err := st.CreateSession(ctx, expired, dave, time.Now().Add(-time.Minute), auth.Client{}, 0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := st.SessionUser(ctx, expired, auth.Client{}); !errors.Is(err, auth.ErrNotFound) {
@@ -61,7 +61,7 @@ func TestPgSessions(t *testing.T) {
 	for range 105 {
 		h := tokenHash()
 		hashes = append(hashes, h)
-		if err := st.CreateSession(ctx, h, dave, time.Now().Add(time.Hour), auth.Client{}); err != nil {
+		if err := st.CreateSession(ctx, h, dave, time.Now().Add(time.Hour), auth.Client{}, 0); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -76,7 +76,7 @@ func TestPgSessions(t *testing.T) {
 		t.Errorf("oldest session kept: %v", err)
 	}
 
-	if err := st.CreateSession(ctx, expired, dave, time.Now().Add(-time.Minute), auth.Client{}); err != nil {
+	if err := st.CreateSession(ctx, expired, dave, time.Now().Add(-time.Minute), auth.Client{}, 0); err != nil {
 		t.Fatal(err)
 	}
 	if err := st.DeleteExpiredSessions(ctx); err != nil {
@@ -92,7 +92,7 @@ func TestPgSessions(t *testing.T) {
 	if err := st.DeleteOtherSessions(ctx, dave.ID, mine); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.CreateSession(ctx, other, dave, time.Now().Add(time.Hour), phone); err != nil {
+	if err := st.CreateSession(ctx, other, dave, time.Now().Add(time.Hour), phone, 0); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, "UPDATE sessions SET last_seen_at = now() - interval '2 minutes' WHERE token_hash = $1", mine); err != nil {
@@ -357,10 +357,10 @@ func TestPgShareLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	sh := &auth.Share{Path: "/f", CreatedBy: id, ExpiresAt: time.Now().Add(time.Hour)}
-	if err := st.CreateShare(ctx, tokenHash(), sh); err != nil || sh.ID == 0 || sh.CreatedAt.IsZero() {
+	if err := st.CreateShare(ctx, tokenHash(), sh, "hash"); err != nil || sh.ID == 0 || sh.CreatedAt.IsZero() {
 		t.Fatalf("last link: %+v %v", sh, err)
 	}
-	if err := st.CreateShare(ctx, tokenHash(), &auth.Share{Path: "/f", CreatedBy: id, ExpiresAt: time.Now().Add(time.Hour)}); !errors.Is(err, auth.ErrTooMany) {
+	if err := st.CreateShare(ctx, tokenHash(), &auth.Share{Path: "/f", CreatedBy: id, ExpiresAt: time.Now().Add(time.Hour)}, "hash"); !errors.Is(err, auth.ErrTooMany) {
 		t.Errorf("one link too many: %v", err)
 	}
 	if err := st.DeleteExpiredShares(ctx); err != nil {
@@ -383,7 +383,7 @@ func TestPgShareIPs(t *testing.T) {
 	}
 	for _, ips := range [][]netip.Prefix{nil, {netip.MustParsePrefix("10.0.0.0/8"), netip.MustParsePrefix("2001:db8::1/128")}} {
 		h := tokenHash()
-		if err := st.CreateShare(ctx, h, &auth.Share{Path: "/f", CreatedBy: id, ExpiresAt: time.Now().Add(time.Hour), AllowedIPs: ips}); err != nil {
+		if err := st.CreateShare(ctx, h, &auth.Share{Path: "/f", CreatedBy: id, ExpiresAt: time.Now().Add(time.Hour), AllowedIPs: ips}, "hash"); err != nil {
 			t.Fatal(err)
 		}
 		if sh, err := st.ShareByToken(ctx, h); err != nil || !slices.Equal(sh.AllowedIPs, ips) {
@@ -407,7 +407,7 @@ func TestPgPushSubscriptions(t *testing.T) {
 			t.Fatal(err)
 		}
 		h := tokenHash()
-		if err := st.CreateSession(ctx, h, u, time.Now().Add(time.Hour), auth.Client{}); err != nil {
+		if err := st.CreateSession(ctx, h, u, time.Now().Add(time.Hour), auth.Client{}, 0); err != nil {
 			t.Fatal(err)
 		}
 		users, sessions = append(users, u), append(sessions, h)

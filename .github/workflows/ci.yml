@@ -73,10 +73,12 @@ jobs:
       - name: Known vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.8.0 ./...
 
-  # Builds the image for amd64 and arm64. For pushes to main, and runs
-  # started by hand on main, it is published as ghcr.io/OWNER/REPO, tagged
-  # latest and sha-COMMIT; the deploy job deploys that image.
+  # Builds the image for amd64 and arm64, once the tests and the
+  # vulnerability check passed. For pushes to main, and runs started by
+  # hand on main, it is published as ghcr.io/OWNER/REPO, tagged latest and
+  # sha-COMMIT; the deploy job deploys that image.
   docker:
+    needs: [test, vulncheck]
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -90,7 +92,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Compose file
-        run: POSTGRES_PASSWORD=ci docker compose config --quiet
+        run: POSTGRES_PASSWORD=ci GOFTP_DB_PASSWORD=ci docker compose config --quiet
       - name: Log in to ghcr.io
         if: env.PUBLISH == 'true'
         env:
@@ -127,7 +129,7 @@ jobs:
   # "Deploying" in the README for the settings of the production environment.
   deploy:
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-    needs: [test, docker]
+    needs: [test, vulncheck, docker]
     runs-on: ubuntu-latest
     environment:
       name: production

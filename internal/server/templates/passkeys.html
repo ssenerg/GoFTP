@@ -23,7 +23,10 @@
       <label class="field"><span>Your password</span>
         <span class="pw"><input type="password" name="password" autocomplete="current-password" required></span>
       </label>
-      <button type="submit" class="btn primary">Add</button>
+      {{if .TwoFactor}}<label class="field"><span>Code from your app, or a recovery code</span>
+        <input name="code" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" maxlength="16" required>
+      </label>
+      {{end}}<button type="submit" class="btn primary">Add</button>
     </form>
     <p class="popover-error" role="alert" hidden></p>
   </section>
@@ -43,7 +46,7 @@
               <summary class="icon-btn" aria-label="Delete the passkey {{.Name}}" title="Delete"><svg class="i" aria-hidden="true"><use href="#i-trash"/></svg></summary>
               <form method="post" action="/.auth/passkeys" class="popover">
                 <input type="hidden" name="action" value="delete"><input type="hidden" name="id" value="{{.ID}}">
-                <p>Delete the passkey <strong>{{.Name}}</strong>? It no longer signs you in.</p>
+                <p>Delete the passkey <strong>{{.Name}}</strong>? It no longer signs you in, and where it did, you are signed out.</p>
                 <div class="popover-actions"><button type="submit" class="btn danger small">Delete</button></div>
               </form>
             </details>

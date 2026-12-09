@@ -19,9 +19,10 @@ import (
 // Passkeys sign users in without a password, with a key that their phone,
 // computer or security key keeps and unlocks with a fingerprint, their face
 // or a PIN (WebAuthn). A user already signed in makes one, confirming with
-// their password. A passkey is a second factor in itself, so two-factor
-// sign-in asks no code after one. Each works only on the site (host name)
-// it was made on.
+// their password and, with two-factor sign-in, a code. A passkey is a
+// second factor in itself, so two-factor sign-in asks no code after one.
+// Each works only on the site (host name) it was made on, and the sessions
+// it signs in end when it is deleted.
 
 // Passkey is one of a user's passkeys.
 type Passkey struct {
@@ -172,17 +173,18 @@ func (s *Service) Passkeys(ctx context.Context, u *User) ([]Passkey, error) {
 }
 
 // DeletePasskey deletes u's passkey id (ErrNotFound if u has none of that
-// ID).
+// ID), which signs out the sessions it signed in.
 func (s *Service) DeletePasskey(ctx context.Context, u *User, id int64) error {
 	return s.store.DeletePasskey(ctx, u.ID, id)
 }
 
 // BeginPasskey starts making a passkey for u at site, after checking their
-// password. It returns the options for the browser's
-// navigator.credentials.create, as JSON, and a token that FinishPasskey
-// takes with the browser's answer. ErrTooMany if u has MaxPasskeys.
-func (s *Service) BeginPasskey(ctx context.Context, u *User, password string, site Site) ([]byte, string, error) {
-	if err := s.checkPasswordOf(ctx, u, password); err != nil {
+// password and code (see CheckPasswordAndCode). It returns the options for
+// the browser's navigator.credentials.create, as JSON, and a token that
+// FinishPasskey takes with the browser's answer. ErrTooMany if u has
+// MaxPasskeys.
+func (s *Service) BeginPasskey(ctx context.Context, u *User, password, code string, site Site) ([]byte, string, error) {
+	if err := s.CheckPasswordAndCode(ctx, u, password, code); err != nil {
 		return nil, "", err
 	}
 	keys, err := s.store.Passkeys(ctx, u.ID)
@@ -335,5 +337,5 @@ func (s *Service) PasskeyLogin(ctx context.Context, token string, response []byt
 	if err := s.store.UsePasskey(ctx, pk.ID, raw); err != nil {
 		return nil, err
 	}
-	return s.loginSession(ctx, owner.u, false)
+	return s.loginSession(ctx, owner.u, false, pk.ID)
 }

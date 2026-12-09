@@ -336,6 +336,10 @@ func TestSharePassword(t *testing.T) {
 			t.Errorf("%s without the password: %d", p, resp.StatusCode)
 		}
 	}
+	// Nor do its error pages say whose it is.
+	if resp, body := visitor.do(t, "GET", link+"/.x", "Accept", "text/html"); resp.StatusCode != http.StatusNotFound || strings.Contains(body, "Shared by") {
+		t.Errorf("error page without the password: %d %s", resp.StatusCode, body)
+	}
 
 	unlock := func(password string, headers ...string) (*http.Response, string) {
 		return visitor.send(t, "POST", link+"/a.txt", strings.NewReader(url.Values{"password": {password}}.Encode()),
@@ -361,6 +365,9 @@ func TestSharePassword(t *testing.T) {
 	jar := strings.SplitN(cookie, ";", 2)[0]
 	if resp, body := visitor.do(t, "GET", link+"/a.txt", "Cookie", jar); resp.StatusCode != http.StatusOK || body != "alpha" {
 		t.Errorf("with the cookie: %d %q", resp.StatusCode, body)
+	}
+	if _, body := visitor.do(t, "GET", link+"/.x", "Cookie", jar, "Accept", "text/html"); !strings.Contains(body, "Shared by") {
+		t.Errorf("error page with the password: %s", body)
 	}
 	// The proof opens this link only, and only as it was given.
 	if resp, _ := visitor.do(t, "GET", sharePrefix+other+"/a.txt", "Cookie", jar); resp.StatusCode != http.StatusForbidden {

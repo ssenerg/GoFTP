@@ -163,7 +163,9 @@ func withConfig(cmd *cobra.Command, fn func(*config.Config, *auth.Service) error
 	if err != nil {
 		return err
 	}
-	return fn(cfg, auth.NewService(auth.NewPgStore(pool), enforcer, cfg.Auth.SessionTTL))
+	svc := auth.NewService(auth.NewPgStore(pool), enforcer, cfg.Auth.SessionTTL)
+	svc.SetHomes(cfg.Homes.Path) // as the server does: rules for homes go with their users
+	return fn(cfg, svc)
 }
 
 func userCmd() *cobra.Command {
@@ -312,13 +314,22 @@ func userCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return withConfig(cmd, func(cfg *config.Config, svc *auth.Service) error {
 				name := auth.NormalizeUsername(args[0])
+				if cfg.Homes.Path != "" {
+					// The rules for their home go, also those that spell
+					// its path otherwise, where the file system finds that.
+					fold, err := server.Fold(cfg)
+					if err != nil {
+						return err
+					}
+					svc.SetFold(fold)
+				}
 				if err := svc.DeleteUser(cmd.Context(), name); err != nil {
 					return err
 				}
 				cmd.Printf("deleted user %s\n", name)
 				// The server moves it there anyway once a user of that
 				// name shows up.
-				switch moved, err := server.TrashHome(cfg, "goftp user delete", name); {
+				switch moved, err := server.TrashHome(cfg, svc, "goftp user delete", name); {
 				case err != nil:
 					cmd.PrintErrf("their home stays private, but could not be moved to the trash: %v\n", err)
 				case moved && cfg.Trash.Keep == 0:
@@ -402,7 +413,10 @@ func policyCmd() *cobra.Command {
 			"  goftp policy add admin '/hr/*' '*'           # but admins may",
 		Args: cobra.ExactArgs(3),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return withService(cmd, func(svc *auth.Service) error {
+			return withConfig(cmd, func(cfg *config.Config, svc *auth.Service) error {
+				if err := server.CheckRulePath(cfg, args[1]); err != nil {
+					return err
+				}
 				added, err := svc.AddPolicy(args[0], args[1], args[2])
 				if err != nil {
 					return err

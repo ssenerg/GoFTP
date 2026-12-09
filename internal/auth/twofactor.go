@@ -205,7 +205,7 @@ func (s *Service) LoginWithCode(ctx context.Context, username, password, code st
 			return nil, err
 		}
 	}
-	return s.loginSession(ctx, u, recovery)
+	return s.loginSession(ctx, u, recovery, 0)
 }
 
 // ContinueLogin goes on with the sign-in that challenge stands for (see
@@ -224,11 +224,13 @@ func (s *Service) ContinueLogin(ctx context.Context, challenge, code string) (*S
 		return nil, err
 	}
 	done()
-	return s.loginSession(ctx, u, recovery)
+	return s.loginSession(ctx, u, recovery, 0)
 }
 
-func (s *Service) loginSession(ctx context.Context, u *User, recovery bool) (*Session, error) {
-	sess, err := s.newSession(ctx, u)
+// loginSession signs u in, with a recovery code or the passkey passkeyID
+// (unless 0).
+func (s *Service) loginSession(ctx context.Context, u *User, recovery bool, passkeyID int64) (*Session, error) {
+	sess, err := s.newSession(ctx, u, passkeyID)
 	if errors.Is(err, ErrNotFound) {
 		// Changed (or the user was deleted) since it was checked.
 		return nil, errChangedMeanwhile
@@ -370,7 +372,7 @@ func (s *Service) TwoFactorOf(ctx context.Context, u *User) (*TwoFactorState, er
 // already. The password keeps a stolen session from turning it on with a
 // secret of its own, which would lock u out.
 func (s *Service) StartTwoFactor(ctx context.Context, u *User, password string) (string, error) {
-	if err := s.checkPasswordOf(ctx, u, password); err != nil {
+	if err := s.CheckPasswordOf(ctx, u, password); err != nil {
 		return "", err
 	}
 	tf, err := s.store.TwoFactor(ctx, u.ID)
@@ -397,8 +399,9 @@ func pendingLive(tf *TwoFactor) bool { return time.Since(tf.PendingSince) < pend
 
 // ConfirmTwoFactor turns two-factor sign-in on for u, given a code of the
 // secret StartTwoFactor made (ErrWrongCode otherwise; ErrNotFound if none
-// is being set up). It returns their recovery codes, which are not kept,
-// and a new session: all of u's sessions end.
+// is being set up, or u changed password since u was read). It returns
+// their recovery codes, which are not kept, and a new session: all of u's
+// sessions end.
 func (s *Service) ConfirmTwoFactor(ctx context.Context, u *User, code string) ([]string, *Session, error) {
 	tf, err := s.store.TwoFactor(ctx, u.ID)
 	switch {
@@ -414,12 +417,12 @@ func (s *Service) ConfirmTwoFactor(ctx context.Context, u *User, code string) ([
 		return nil, nil, ErrWrongCode
 	}
 	codes, hashes := newRecoveryCodes()
-	if err := s.store.EnableTwoFactor(ctx, u.ID, tf.Pending, step, hashes); err != nil {
+	if err := s.store.EnableTwoFactor(ctx, u.ID, u.PasswordHash, tf.Pending, step, hashes); err != nil {
 		return nil, nil, err
 	}
 	on := *u
 	on.TwoFactor = true
-	sess, err := s.newSession(ctx, &on)
+	sess, err := s.newSession(ctx, &on, 0)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -427,10 +430,10 @@ func (s *Service) ConfirmTwoFactor(ctx context.Context, u *User, code string) ([
 }
 
 // NewRecoveryCodes replaces u's recovery codes, after checking their
-// password, and returns them: they are not kept. ErrInvalid if two-factor
-// sign-in is off.
-func (s *Service) NewRecoveryCodes(ctx context.Context, u *User, password string) ([]string, error) {
-	if err := s.checkPasswordOf(ctx, u, password); err != nil {
+// password and code (see CheckPasswordAndCode), and returns them: they are
+// not kept. ErrInvalid if two-factor sign-in is off.
+func (s *Service) NewRecoveryCodes(ctx context.Context, u *User, password, code string) ([]string, error) {
+	if err := s.CheckPasswordAndCode(ctx, u, password, code); err != nil {
 		return nil, err
 	}
 	codes, hashes := newRecoveryCodes()
@@ -445,9 +448,9 @@ func (s *Service) NewRecoveryCodes(ctx context.Context, u *User, password string
 }
 
 // DisableTwoFactor turns two-factor sign-in off for u, after checking their
-// password.
-func (s *Service) DisableTwoFactor(ctx context.Context, u *User, password string) error {
-	if err := s.checkPasswordOf(ctx, u, password); err != nil {
+// password and code (see CheckPasswordAndCode).
+func (s *Service) DisableTwoFactor(ctx context.Context, u *User, password, code string) error {
+	if err := s.CheckPasswordAndCode(ctx, u, password, code); err != nil {
 		return err
 	}
 	return s.store.DisableTwoFactor(ctx, u.ID)
@@ -467,8 +470,26 @@ func (s *Service) ResetTwoFactor(ctx context.Context, username string) (bool, er
 	return true, s.store.DisableTwoFactor(ctx, u.ID)
 }
 
-// checkPasswordOf checks the password of the signed-in u.
-func (s *Service) checkPasswordOf(ctx context.Context, u *User, password string) error {
+// CheckPasswordAndCode checks the password of the signed-in u and, if they
+// have two-factor sign-in, code, as signing in does: a password and a
+// stolen session, which a phishing proxy gets, must not make a way in that
+// lasts (a passkey, an app password, recovery codes) or turn the code off.
+// A wrong code is ErrWrongCode, also when there is none; after too many, a
+// *CodesRefused.
+func (s *Service) CheckPasswordAndCode(ctx context.Context, u *User, password, code string) error {
+	if err := s.CheckPasswordOf(ctx, u, password); err != nil {
+		return err
+	}
+	tf, err := s.store.TwoFactor(ctx, u.ID)
+	if err != nil || tf.Secret == nil {
+		return err
+	}
+	_, err = s.checkCode(ctx, u, code)
+	return err
+}
+
+// CheckPasswordOf checks the password of the signed-in u.
+func (s *Service) CheckPasswordOf(ctx context.Context, u *User, password string) error {
 	if password == "" || len(password) > MaxPasswordLength {
 		return errWrongPassword
 	}

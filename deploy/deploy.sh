@@ -32,9 +32,13 @@ esac
 if [ "$digest" != "sha256:$hex" ] || [ ${#hex} -ne 64 ]; then
 	fail "the digest must be sha256: and 64 lowercase hexadecimal digits"
 fi
-[ -f .env ] || fail "there is no .env in $PWD: copy .env.example there and set POSTGRES_PASSWORD"
+[ -f .env ] || fail "there is no .env in $PWD: copy .env.example there and set its passwords"
 
 compose() { docker compose --file docker-compose.yml "$@"; }
+
+# What it says of them may quote .env, so it stays on the server.
+compose config --quiet >/dev/null 2>&1 ||
+	fail "docker-compose.yml and .env in $PWD do not fit, e.g. .env lacks a password: see docker compose config there"
 
 docker pull --quiet "$image@$digest" >/dev/null
 # The running image stays at hand as goftp:previous.

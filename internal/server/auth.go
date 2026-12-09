@@ -135,9 +135,16 @@ func (s *Server) requirePasswordChange(c fiber.Ctx) error {
 	if sess == nil || !sess.user.MustChangePassword {
 		return c.Next()
 	}
-	// Links work for anyone, whatever their account.
-	if c.Path() == passwordPath || c.Path() == logoutPath || strings.HasPrefix(c.Path(), sharePrefix) {
+	if c.Path() == passwordPath || c.Path() == logoutPath {
 		return c.Next()
+	}
+	// Links work for anyone, whatever their account: what the routes of
+	// links take, at a path that stays a link's once handlers clean it.
+	switch c.Method() {
+	case fiber.MethodGet, fiber.MethodHead, fiber.MethodPost:
+		if p, _, err := cleanPath(c.Path()); err == nil && strings.HasPrefix(c.Path(), sharePrefix) && strings.HasPrefix(p, sharePrefix) {
+			return c.Next()
+		}
 	}
 	if browserNavigation(c) {
 		return s.redirect(c, passwordPath+"?next="+url.QueryEscape(c.OriginalURL()))
@@ -293,7 +300,8 @@ func (s *Server) readSmallBody(c fiber.Ctx) ([]byte, error) {
 	return s.readBodyUpTo(c, maxFormSize)
 }
 
-// readBodyUpTo reads a body of up to limit bytes.
+// readBodyUpTo reads a body of up to limit bytes, and then checks the
+// visitor's session again (see recheckSession).
 func (s *Server) readBodyUpTo(c fiber.Ctx, limit int) ([]byte, error) {
 	body := s.requestBody(c)
 	// Unlike an upload, a form has to arrive within one read timeout, so a
@@ -307,7 +315,41 @@ func (s *Server) readBodyUpTo(c fiber.Ctx, limit int) ([]byte, error) {
 		return nil, fiber.ErrRequestEntityTooLarge
 	}
 	s.finishBody(c, body)
+	if err := s.recheckSession(c); err != nil {
+		return nil, err
+	}
 	return data, nil
+}
+
+// recheckSession checks that the visitor's session still works, and takes
+// their account as it is now: the body may have come long after the
+// headers, and the session have ended meanwhile, as when their account
+// was deleted or given a new password.
+func (s *Server) recheckSession(c fiber.Ctx) error {
+	sess := sessionOf(c)
+	if sess == nil || sess.token == "" {
+		// No session, or an app password's (WebDAV, tus), checked as each
+		// request begins.
+		return nil
+	}
+	ctx, cancel := dbContext(c)
+	u, err := s.auth.Authenticate(ctx, sess.token)
+	cancel()
+	switch {
+	case errors.Is(err, auth.ErrNotFound):
+		c.Locals(sessionKey, nil)
+		if sess.cookie {
+			s.clearCookie(c)
+			return s.unauthorized(c, "")
+		}
+		return s.unauthorized(c, `, error="invalid_token"`)
+	case err != nil:
+		return err
+	}
+	// Rules are gathered again too, for a role that changed meanwhile.
+	*sess.user = *u
+	c.Locals(rulesKey, nil)
+	return nil
 }
 
 // signInsPerMinute bounds a user's successful password checks: hashing
@@ -366,6 +408,7 @@ type authPage struct {
 	Next     string
 	Username string
 	Forced   bool
+	Code     bool // changing the password takes a two-factor code too
 	// Challenge is set when signing in waits for a two-factor code.
 	Challenge string
 }
@@ -413,7 +456,7 @@ func (s *Server) login(c fiber.Ctx) error {
 	case errors.As(err, &refused):
 		s.log.Warn("login codes refused: too many wrong ones", zap.String("ip", c.IP()), zap.String("user", auth.NormalizeUsername(form["username"])))
 		retryAfter(c, refused.Wait)
-		return fail(fiber.StatusTooManyRequests, tooManyCodes(refused.Wait))
+		return fail(fiber.StatusTooManyRequests, tooManyCodes(refused.Wait)+", or sign in with a passkey.")
 	case errors.Is(err, auth.ErrWrongCode):
 		// The password was right; the failure still counts.
 		s.log.Warn("login code wrong", zap.String("ip", c.IP()), zap.String("user", auth.NormalizeUsername(form["username"])))
@@ -488,6 +531,7 @@ func (s *Server) passwordPage(c fiber.Ctx) error {
 		page:   s.page(c, "Change password"),
 		Next:   safeNext(c.Query("next")),
 		Forced: sess.user.MustChangePassword,
+		Code:   sess.user.TwoFactor && !sess.user.MustChangePassword,
 	})
 }
 
@@ -507,6 +551,7 @@ func (s *Server) changePassword(c fiber.Ctx) error {
 		}
 		return s.render(c, status, "password", authPage{
 			page: s.page(c, "Change password"), Error: msg, Next: next, Forced: sess.user.MustChangePassword,
+			Code: sess.user.TwoFactor && !sess.user.MustChangePassword,
 		})
 	}
 	current, password := form["current_password"], form["new_password"]
@@ -521,7 +566,10 @@ func (s *Server) changePassword(c fiber.Ctx) error {
 	}
 	ctx, cancel := dbContext(c)
 	defer cancel()
-	changed, err := s.auth.ChangePassword(ctx, sess.user, current, password)
+	changed, err := s.auth.ChangePassword(ctx, sess.user, current, form["code"], password)
+	if status, msg, ok := s.codeRefused(c, sess.user, err); ok {
+		return fail(status, msg)
+	}
 	switch {
 	case errors.Is(err, auth.ErrInvalidCredentials):
 		s.log.Warn("password change failed", zap.String("ip", c.IP()), zap.String("user", sess.user.Username))

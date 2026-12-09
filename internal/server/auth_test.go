@@ -1,14 +1,19 @@
 package server
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,7 +56,7 @@ func (ta *testAuth) addUser(tb testing.TB, name, role string) string {
 	if err == nil {
 		var sess *auth.Session
 		if sess, err = ta.svc.Login(ctx, name, temp); err == nil {
-			if sess, err = ta.svc.ChangePassword(ctx, sess.User, temp, testPassword(name)); err == nil {
+			if sess, err = ta.svc.ChangePassword(ctx, sess.User, temp, "", testPassword(name)); err == nil {
 				return sess.Token
 			}
 		}
@@ -315,6 +320,177 @@ func TestFirstLoginRequiresPasswordChange(t *testing.T) {
 	}
 }
 
+// lookedUpStore tells when a session is looked up, as identify does once a
+// request's headers are in.
+type lookedUpStore struct {
+	*authtest.Store
+	looked chan struct{}
+}
+
+func (s *lookedUpStore) SessionUser(ctx context.Context, tokenHash []byte, from auth.Client) (*auth.User, error) {
+	u, err := s.Store.SessionUser(ctx, tokenHash, from)
+	select {
+	case s.looked <- struct{}{}:
+	default:
+	}
+	return u, err
+}
+
+// A request whose body comes after its session ended, as when a stolen
+// session is revoked or its account gets a new password meanwhile, changes
+// nothing.
+func TestSessionEndsWhileBodyComes(t *testing.T) {
+	e, err := auth.NewEnforcer(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st := &lookedUpStore{Store: authtest.NewStore(), looked: make(chan struct{}, 1)}
+	ta := &testAuth{svc: auth.NewService(st, e, time.Hour), store: st.Store, tokens: map[string]string{}}
+	for _, role := range []string{"admin", "superadmin"} {
+		ta.tokens[role] = ta.addUser(t, userOfRole(role), role)
+	}
+	sam := ta.addUser(t, "sam", "superadmin")
+	f := newFixtureWith(t, ta)
+	f.write(t, "docs/a.txt", "a")
+	addr, _ := startServer(t, f)
+	ctx := context.Background()
+
+	// held posts form to path with token, and calls meanwhile once the
+	// session was looked up, before the body is sent.
+	held := func(token, path, form string, meanwhile func()) int {
+		t.Helper()
+		conn, err := net.Dial("tcp", addr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		select {
+		case <-st.looked:
+		default:
+		}
+		fmt.Fprintf(conn, "POST %s HTTP/1.1\r\nHost: t\r\nAuthorization: Bearer %s\r\nContent-Type: %s\r\nTransfer-Encoding: chunked\r\n\r\n",
+			path, token, formType)
+		select {
+		case <-st.looked:
+		case <-time.After(5 * time.Second):
+			t.Fatal("the session was not looked up")
+		}
+		meanwhile()
+		fmt.Fprintf(conn, "%x\r\n%s\r\n0\r\n\r\n", len(form), form)
+		resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	added := func(name string) bool {
+		_, err := ta.store.UserByName(ctx, name)
+		return err == nil
+	}
+	add := "action=add&role=superadmin&" + superPassword() + "&user="
+
+	if status := held(ta.tokens["superadmin"], usersPath, add+"fine", func() {}); status != http.StatusOK || !added("fine") {
+		t.Fatalf("a held request: %d", status)
+	}
+	status := held(sam, usersPath, "action=add&role=superadmin&password="+url.QueryEscape(testPassword("sam"))+"&user=mole", func() {
+		if err := ta.svc.SetRole(ctx, "sam", "admin"); err != nil {
+			t.Error(err)
+		}
+	})
+	if status != http.StatusForbidden || added("mole") {
+		t.Errorf("demoted meanwhile: %d, added %v", status, added("mole"))
+	}
+	status = held(ta.tokens["superadmin"], usersPath, add+"mole", func() {
+		if err := ta.svc.Logout(ctx, ta.tokens["superadmin"]); err != nil {
+			t.Error(err)
+		}
+	})
+	if status != http.StatusUnauthorized || added("mole") {
+		t.Errorf("signed out meanwhile: %d, added %v", status, added("mole"))
+	}
+	status = held(ta.tokens["admin"], sharesPath, "action=create&path=/docs/a.txt&expires=1d", func() {
+		if _, err := ta.svc.ResetPassword(ctx, userOfRole("admin")); err != nil {
+			t.Error(err)
+		}
+	})
+	admin, err := ta.svc.UserNamed(ctx, userOfRole("admin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if links, err := ta.svc.Shares(ctx, admin, false); status != http.StatusUnauthorized || err != nil || len(links) != 0 {
+		t.Errorf("a new password meanwhile: %d, links %v, %v", status, links, err)
+	}
+
+	// An upload is kept only if its session still works once all of it
+	// came.
+	ada := ta.addUser(t, "ada", "admin")
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	select {
+	case <-st.looked:
+	default:
+	}
+	// Big enough to stream, so that the handler starts before all came.
+	half := strings.Repeat("x", 1<<20)
+	fmt.Fprintf(conn, "PUT /docs/a.txt HTTP/1.1\r\nHost: t\r\nAuthorization: Bearer %s\r\nContent-Length: %d\r\n\r\n%s", ada, 2*len(half), half)
+	select {
+	case <-st.looked:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the session was not looked up")
+	}
+	if err := ta.svc.Logout(ctx, ada); err != nil {
+		t.Fatal(err)
+	}
+	fmt.Fprint(conn, half)
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if got := readFile(t, f.dir, "docs/a.txt"); resp.StatusCode != http.StatusUnauthorized || got != "a" {
+		t.Errorf("signed out during a PUT: %d, %d bytes kept", resp.StatusCode, len(got))
+	}
+}
+
+// Links stay open to a temporary password, but only links: a path that
+// cleans to outside them, as /.share/%2e%2e/ does, is gated like any.
+func TestTemporaryPasswordOnlyOpensLinks(t *testing.T) {
+	ta := newTestAuth(t)
+	f := newFixtureWith(t, ta).as("")
+	f.write(t, "a.txt", "a")
+	temp, err := ta.svc.CreateUser(context.Background(), "newbie", "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sess, err := ta.svc.Login(context.Background(), "newbie", temp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newbie := f.signedIn(sess.Token)
+	if resp, body := newbie.send(t, "PUT", "/.share/%2e%2e/b.txt", strings.NewReader("b")); resp.StatusCode != http.StatusForbidden || body != "password change required\n" {
+		t.Errorf("PUT: %d %q", resp.StatusCode, body)
+	}
+	if resp, _ := newbie.do(t, "DELETE", "/.share/%2e%2e/a.txt"); resp.StatusCode != http.StatusForbidden {
+		t.Errorf("DELETE: %d", resp.StatusCode)
+	}
+	if resp, _ := newbie.do(t, "GET", "/.share/%2e%2e/a.txt"); resp.StatusCode != http.StatusForbidden {
+		t.Errorf("GET: %d", resp.StatusCode)
+	}
+	if _, err := os.Stat(filepath.Join(f.dir, "b.txt")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("b.txt written: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(f.dir, "a.txt")); err != nil {
+		t.Errorf("a.txt deleted: %v", err)
+	}
+	if resp, _ := newbie.do(t, "GET", "/.share/nosuchlink"); resp.StatusCode == http.StatusForbidden {
+		t.Errorf("a link: %d", resp.StatusCode)
+	}
+}
+
 func TestChangePasswordJSON(t *testing.T) {
 	ta := newTestAuth(t)
 	f := newFixtureWith(t, ta).as("user")
@@ -381,7 +557,7 @@ func TestExpiredSession(t *testing.T) {
 	}
 	token := strings.Repeat("e", 43)
 	sum := sha256.Sum256([]byte(token))
-	if err := ta.store.CreateSession(context.Background(), sum[:], u, time.Now().Add(-time.Second), auth.Client{}); err != nil {
+	if err := ta.store.CreateSession(context.Background(), sum[:], u, time.Now().Add(-time.Second), auth.Client{}, 0); err != nil {
 		t.Fatal(err)
 	}
 	resp, _ := f.do(t, "GET", "/", "Authorization", "Bearer "+token)

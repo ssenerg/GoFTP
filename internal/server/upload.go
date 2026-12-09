@@ -126,7 +126,7 @@ func (s *Server) saveFile(c fiber.Ctx, urlPath string, length int64, mtime time.
 		return false, err
 	}
 	defer dir.Close()
-	if create, mayReplace, err = s.uploadRightsAt(c, urlPath, path.Join(realDir, name)); err != nil {
+	if create, mayReplace, err = s.uploadRightsAt(c, urlPath, s.realEntry(dir, realDir, name)); err != nil {
 		return false, err
 	} else if !create && !mayReplace {
 		return false, s.deny(c)
@@ -148,7 +148,7 @@ func (s *Server) saveFile(c fiber.Ctx, urlPath string, length int64, mtime time.
 	if body.length < 0 {
 		from = &exactReader{r: body, left: length}
 	}
-	rights := uploadRights{create: create, replace: mayReplace}
+	rights := uploadRights{create: create, replace: mayReplace, still: func() error { return s.recheckSession(c) }}
 	created, size, err := s.receive(dir, name, from, replace, rights)
 	if errors.Is(err, errExists) {
 		return false, fiber.ErrPreconditionFailed
@@ -270,7 +270,7 @@ func (s *Server) postForm(c fiber.Ctx) error {
 			if !validName(name) {
 				return s.formError(c, stored, fiber.ErrBadRequest)
 			}
-			create, mayReplace, err := s.uploadRightsAt(c, path.Join(urlPath, name), path.Join(realDir, name))
+			create, mayReplace, err := s.uploadRightsAt(c, path.Join(urlPath, name), s.realEntry(dir, realDir, name))
 			if err != nil {
 				return s.formError(c, stored, err)
 			}
@@ -279,7 +279,8 @@ func (s *Server) postForm(c fiber.Ctx) error {
 			if !create && !mayReplace {
 				return s.formError(c, stored, s.deny(c))
 			}
-			created, size, err := s.receive(dir, name, part, replace, uploadRights{create: create, replace: mayReplace})
+			created, size, err := s.receive(dir, name, part, replace, uploadRights{create: create, replace: mayReplace,
+				still: func() error { return s.recheckSession(c) }})
 			if errors.Is(err, errExists) {
 				err = fiber.ErrConflict
 			}
@@ -431,17 +432,27 @@ func (s *Server) uploadDir(urlPath string) (*os.Root, string, error) {
 	if err != nil {
 		return nil, "", s.openError(err)
 	}
-	f, err := dir.Open(".")
-	if err == nil {
-		real, visible := s.resolve(name, f)
-		_ = f.Close()
-		if visible {
-			return dir, real, nil
-		}
-		err = fiber.ErrNotFound
+	real, err := s.dirNow(dir, name)
+	if err != nil {
+		_ = dir.Close()
+		return nil, "", err
 	}
-	_ = dir.Close()
-	return nil, "", err
+	return dir, real, nil
+}
+
+// dirNow returns the URL path where the folder dir, opened as name
+// (relative to the root), really lives now, if it may be shown (see
+// resolve).
+func (s *Server) dirNow(dir *os.Root, name string) (string, error) {
+	f, err := dir.Open(".")
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if real, visible := s.resolve(name, f); visible {
+		return real, nil
+	}
+	return "", fiber.ErrNotFound
 }
 
 var errExists = errors.New("file exists")
@@ -449,7 +460,12 @@ var errExists = errors.New("file exists")
 // uploadRights are the visitor's permissions for one upload target. With
 // rename, a file of that name stays, and the upload gets a free name like
 // it (see placeFree).
-type uploadRights struct{ create, replace, rename bool }
+type uploadRights struct {
+	create, replace, rename bool
+	// still, if set, says whether what came may be kept: an upload may
+	// take hours, and the session that began it may end meanwhile.
+	still func() error
+}
 
 // receive stores body as name in dir. The data goes to a hidden temp file
 // that is renamed into place once complete, so partial data never appears
@@ -507,6 +523,9 @@ func (s *Server) store(dir *os.Root, name string, body io.Reader, replace bool, 
 	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
+	}
+	if err == nil && rights.still != nil {
+		err = rights.still()
 	}
 	stored = name
 	switch {

@@ -5,7 +5,7 @@
   <div class="head">
     <div>
       <h1>Administration</h1>
-      <p class="summary">Only superadmins see this page.</p>
+      <p class="summary">Only superadmins see this page. Changing users takes your password, but for home quotas.</p>
     </div>
   </div>
   <nav class="tabs" aria-label="Administration">
@@ -37,6 +37,10 @@
       <label class="field"><span>Role</span>
         <select name="role">{{range .Roles}}<option{{if eq . "user"}} selected{{end}}>{{.}}</option>{{end}}</select>
       </label>
+      <label class="field"><span>Your password</span>
+        <span class="pw"><input type="password" name="password" autocomplete="current-password" required></span>
+      </label>
+      {{template "admin-code" $.Code}}
       <button type="submit" class="btn primary">Add user</button>
     </form>
   </section>
@@ -53,6 +57,8 @@
             <form method="post" action="/.admin/users" class="role-form">
               <input type="hidden" name="action" value="role"><input type="hidden" name="user" value="{{.Name}}">
               <select name="role" aria-label="Role of {{.Name}}">{{$role := .Role}}{{range $.Roles}}<option{{if eq . $role}} selected{{end}}>{{.}}</option>{{end}}</select>
+              <input type="password" name="password" autocomplete="current-password" required aria-label="Your password" placeholder="Your password">
+              {{if $.Code}}<input name="code" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" maxlength="16" required aria-label="Code from your app, or a recovery code" placeholder="Code">{{end}}
               <button type="submit" class="btn small">Save</button>
             </form>
             {{end}}
@@ -72,6 +78,10 @@
               <form method="post" action="/.admin/users" class="popover">
                 <input type="hidden" name="action" value="password"><input type="hidden" name="user" value="{{.Name}}">
                 <p>Give <strong>{{.Name}}</strong> a new temporary password? This signs them out everywhere and ends their share links and passkeys.</p>
+                <label class="field"><span>Your password</span>
+                  <span class="pw"><input type="password" name="password" autocomplete="current-password" required></span>
+                </label>
+                {{template "admin-code" $.Code}}
                 <div class="popover-actions"><button type="submit" class="btn primary small">New password</button></div>
               </form>
             </details>
@@ -81,6 +91,10 @@
               <form method="post" action="/.admin/users" class="popover">
                 <input type="hidden" name="action" value="two-factor-off"><input type="hidden" name="user" value="{{.Name}}">
                 <p>Turn off two-factor sign-in for <strong>{{.Name}}</strong>? Their password alone will sign them in: do it only for someone who lost their app and recovery codes, and is who they say.</p>
+                <label class="field"><span>Your password</span>
+                  <span class="pw"><input type="password" name="password" autocomplete="current-password" required></span>
+                </label>
+                {{template "admin-code" $.Code}}
                 <div class="popover-actions"><button type="submit" class="btn danger small">Turn off</button></div>
               </form>
             </details>
@@ -90,6 +104,10 @@
               <form method="post" action="/.admin/users" class="popover">
                 <input type="hidden" name="action" value="delete"><input type="hidden" name="user" value="{{.Name}}">
                 <p>Delete <strong>{{.Name}}</strong> and their rules? This cannot be undone.{{if $.Homes}}{{if $.NoTrash}} Their home and everything in it go too.{{else}} Their home goes to the trash.{{end}}{{end}}</p>
+                <label class="field"><span>Your password</span>
+                  <span class="pw"><input type="password" name="password" autocomplete="current-password" required></span>
+                </label>
+                {{template "admin-code" $.Code}}
                 <div class="popover-actions"><button type="submit" class="btn danger small"><svg class="i" aria-hidden="true"><use href="#i-trash"/></svg>Delete</button></div>
               </form>
             </details>
@@ -122,6 +140,10 @@
       <label class="field"><span>Action</span>
         <select name="act">{{range .Actions}}<option value="{{.}}">{{actionName .}}</option>{{end}}</select>
       </label>
+      <label class="field"><span>Your password</span>
+        <span class="pw"><input type="password" name="password" autocomplete="current-password" required></span>
+      </label>
+      {{template "admin-code" $.Code}}
       <button type="submit" class="btn primary">Add rule</button>
     </form>
   </section>
@@ -141,6 +163,10 @@
               <form method="post" action="/.admin/rules" class="popover">
                 <input type="hidden" name="action" value="remove"><input type="hidden" name="subject" value="{{.Subject}}"><input type="hidden" name="path" value="{{.Object}}"><input type="hidden" name="act" value="{{.Action}}">
                 <p>Remove this rule? {{if .Deny}}{{.Who}} may then {{actionName .Action}} <code>{{.Path}}</code> if another rule allows it.{{else}}{{.Who}} may then no longer {{actionName .Action}} <code>{{.Path}}</code>, unless another rule allows it.{{end}}</p>
+                <label class="field"><span>Your password</span>
+                  <span class="pw"><input type="password" name="password" autocomplete="current-password" required></span>
+                </label>
+                {{template "admin-code" $.Code}}
                 <div class="popover-actions"><button type="submit" class="btn danger small">Remove</button></div>
               </form>
             </details>
@@ -158,3 +184,7 @@
 </body>
 </html>
 {{end}}
+
+{{define "admin-code"}}{{if .}}<label class="field"><span>Code from your app, or a recovery code</span>
+  <input name="code" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" maxlength="16" required>
+</label>{{end}}{{end}}

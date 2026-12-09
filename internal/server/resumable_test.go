@@ -583,3 +583,131 @@ func TestTusMetadata(t *testing.T) {
 		}
 	}
 }
+
+// A folder may not move while a resumable upload into it can go on: the
+// upload goes on by the folder's path.
+func TestResumableKeepsItsFolder(t *testing.T) {
+	f := newFixture(t).as("admin")
+	f.write(t, "up/a.txt", "a")
+	f.write(t, "other/.keep", "")
+	loc := startResumable(t, f, "/up/", "big.bin", 10)
+	expectStatus(t, patchAt(t, f, loc, 0, "01234"), http.StatusNoContent)
+	for _, form := range []string{"move=up&into=/other", "rename=up&to=moved"} {
+		if resp, body := post(t, f, "/", form); resp.StatusCode != http.StatusConflict || !strings.Contains(body, "being uploaded") {
+			t.Errorf("%s: %d %s", form, resp.StatusCode, body)
+		}
+	}
+	expectStatus(t, patchAt(t, f, loc, 5, "56789"), http.StatusNoContent)
+	if readFile(t, f.dir, "up/big.bin") != "0123456789" {
+		t.Error("not stored")
+	}
+	// One that waits holds nothing up.
+	startResumable(t, f, "/up/", "old.bin", 10)
+	old := time.Now().Add(-claimLease)
+	for _, p := range partials(f.dir) {
+		if err := os.Chtimes(p, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resp, _ := post(t, f, "/", "rename=up&to=moved")
+	expectStatus(t, resp, http.StatusCreated)
+}
+
+// A PATCH without data keeps an upload no longer, and every part of one
+// may use the room of the file it replaces.
+func TestResumableKeepsNothingForFree(t *testing.T) {
+	ta := newTestAuth(t)
+	f := newFixtureWith(t, ta, withHomes, func(cfg *config.Config) { cfg.Homes.Quota = 10 })
+	dora := &fixture{srv: f.srv, dir: f.dir, logs: f.logs, auth: ta, token: ta.addUser(t, "dora", "user")}
+	resp, _ := dora.send(t, "PUT", "/home/dora/a.txt", strings.NewReader("123456"))
+	expectStatus(t, resp, http.StatusCreated)
+
+	loc := startResumable(t, dora, "/home/dora/", "a.txt", 9, "replace=1")
+	token := strings.TrimPrefix(loc, uploadsPrefix)
+	up, err := ta.svc.UploadByToken(t.Context(), token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Millisecond)
+	expectStatus(t, patchAt(t, dora, loc, 0, ""), http.StatusNoContent)
+	if again, err := ta.svc.UploadByToken(t.Context(), token); err != nil || !again.ExpiresAt.Equal(up.ExpiresAt) {
+		t.Errorf("an empty PATCH kept it longer: %v, %v", again, err)
+	}
+	// Uploads in parts replace a file that fills the home: each part may
+	// use its room.
+	expectStatus(t, patchAt(t, dora, loc, 0, "12345678"), http.StatusNoContent)
+	expectStatus(t, patchAt(t, dora, loc, 8, "9"), http.StatusNoContent)
+	if readFile(t, f.dir, "home/dora/a.txt") != "123456789" {
+		t.Error("not replaced")
+	}
+}
+
+// HEAD and DELETE of an upload through a link work only while the link
+// does, and from where it may be used.
+func TestResumableLinkHeadDelete(t *testing.T) {
+	f := newFixture(t, func(c *config.Config) {
+		c.Server.ProxyHeader = "X-Forwarded-For"
+		c.Server.TrustedProxies = []string{"0.0.0.0"}
+	})
+	f.write(t, "inbox/.keep", "")
+	admin, anon := f.as("admin"), f.as("")
+	box, info := createLink(t, admin, url.Values{"path": {"/inbox"}, "kind": {"upload"}, "ip": {"192.0.2.0/24"}})
+	resp, _ := tus(t, anon, "POST", box+"/", "", "Upload-Length", "3", "Upload-Metadata", metadata("b.txt"), "X-Forwarded-For", "192.0.2.10")
+	expectStatus(t, resp, http.StatusCreated)
+	loc := strings.TrimPrefix(resp.Header.Get("Location"), "http://example.com")
+	for _, method := range []string{"HEAD", "DELETE"} {
+		resp, _ := tus(t, anon, method, loc, "", "X-Forwarded-For", "198.51.100.1")
+		expectStatus(t, resp, http.StatusForbidden)
+	}
+	resp, _ = tus(t, anon, "HEAD", loc, "", "X-Forwarded-For", "192.0.2.10")
+	expectStatus(t, resp, http.StatusOK)
+	resp, _ = post(t, admin, sharesPath, "action=revoke&id="+strconv.Itoa(int(info["id"].(float64))))
+	if resp.StatusCode >= 400 {
+		t.Fatalf("revoke: %d", resp.StatusCode)
+	}
+	resp, _ = tus(t, anon, "HEAD", loc, "", "X-Forwarded-For", "192.0.2.10")
+	expectStatus(t, resp, http.StatusNotFound)
+	if len(partials(f.dir)) != 0 {
+		t.Error("its data stayed")
+	}
+}
+
+// A HEAD that finds an upload's temp file gone while the upload is being
+// stored leaves it be: it keeps its use of a link.
+func TestResumableHeadWhileStored(t *testing.T) {
+	ta := newTestAuth(t)
+	f := newFixtureWith(t, ta)
+	f.write(t, "inbox/.keep", "")
+	anon := f.as("")
+	drop, info := createLink(t, f.as("admin"), url.Values{"path": {"/inbox"}, "kind": {"upload"}, "max_uses": {"1"}})
+	loc := startResumable(t, anon, drop+"/", "one.txt", 4)
+	up, err := ta.svc.UploadByToken(t.Context(), strings.TrimPrefix(loc, uploadsPrefix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ta.store.SetUploadWriter(up.ID, "storing")
+	for _, p := range partials(f.dir) {
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
+	}
+	resp, _ := tus(t, anon, "HEAD", loc, "")
+	if resp.StatusCode != http.StatusLocked || resp.Header.Get("Retry-After") == "" {
+		t.Errorf("HEAD while stored: %d", resp.StatusCode)
+	}
+	uses := func() int {
+		sh, err := ta.svc.ShareByID(t.Context(), int64(info["id"].(float64)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sh.Uses
+	}
+	if _, err := ta.svc.UploadByToken(t.Context(), strings.TrimPrefix(loc, uploadsPrefix)); err != nil || uses() != 1 {
+		t.Errorf("dropped while stored: %v, %d uses", err, uses())
+	}
+	// Once nobody stores it, it is dropped, and gives its use back.
+	ta.store.SetUploadWriter(up.ID, "")
+	if offsetOf(t, anon, loc) != -1 || uses() != 0 {
+		t.Errorf("not dropped: %d uses", uses())
+	}
+}

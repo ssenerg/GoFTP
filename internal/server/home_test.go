@@ -148,7 +148,7 @@ func TestHomeOfDeletedUser(t *testing.T) {
 
 	// Deleting her moves her home to the trash, which superadmins see,
 	// but not what is in it.
-	resp, _ = post(t, super, usersPath, "action=delete&user=dora", "Accept", "text/html")
+	resp, _ = post(t, super, usersPath, "action=delete&user=dora&"+superPassword(), "Accept", "text/html")
 	expectStatus(t, resp, http.StatusSeeOther)
 	if got := resp.Header.Get("Location"); got != usersPath+"?done=deleted-home" {
 		t.Errorf("Location %q", got)
@@ -279,7 +279,7 @@ func TestTrashOfReusedName(t *testing.T) {
 	resp, _ = dora.do(t, "DELETE", "/home/dora/diary.txt")
 	expectStatus(t, resp, http.StatusNoContent)
 	diary := resp.Header.Get(trashIDsHeader)
-	resp, _ = post(t, super, usersPath, "action=delete&user=dora")
+	resp, _ = post(t, super, usersPath, "action=delete&user=dora&"+superPassword())
 	expectStatus(t, resp, http.StatusSeeOther)
 
 	dora.token = ta.addUser(t, "dora", "user")
@@ -351,7 +351,7 @@ func TestHomeRulesGoWithUser(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	resp, _ := post(t, f.as("superadmin"), usersPath, "action=delete&user=dora")
+	resp, _ := post(t, f.as("superadmin"), usersPath, "action=delete&user=dora&"+superPassword())
 	expectStatus(t, resp, http.StatusSeeOther)
 	perms, _, err := ta.svc.Policies()
 	if err != nil {
@@ -398,7 +398,7 @@ func TestDeleteUserWithTrashOff(t *testing.T) {
 	if _, body := super.do(t, "GET", usersPath); !strings.Contains(body, "Their home and everything in it go too.") {
 		t.Error("the confirmation does not say the home goes for good")
 	}
-	resp, _ = post(t, super, usersPath, "action=delete&user=dora", "Accept", "text/html")
+	resp, _ = post(t, super, usersPath, "action=delete&user=dora&"+superPassword(), "Accept", "text/html")
 	if got := resp.Header.Get("Location"); got != usersPath+"?done=deleted-all" {
 		t.Errorf("Location %q", got)
 	}
@@ -519,5 +519,62 @@ func TestOldHomesWarning(t *testing.T) {
 	g := newFixtureWith(t, f.auth, func(cfg *config.Config) { cfg.Dir = f.dir })
 	if len(g.logs.entries("homes are off, but /home holds homes from before: whoever the rules let in may open them now")) != 1 {
 		t.Error("no warning")
+	}
+}
+
+// Links into a deleted user's home end with it, whoever made them: none
+// reaches it again if it is put back, nor a new home of that name.
+func TestLinksIntoHomeEndWithUser(t *testing.T) {
+	ta := newTestAuth(t)
+	f := newFixtureWith(t, ta, withHomes)
+	if _, err := ta.svc.AddPolicy("admin", "/home/*", "*"); err != nil {
+		t.Fatal(err)
+	}
+	admin := f.as("admin")
+	links := func() int {
+		t.Helper()
+		all, err := ta.svc.Shares(t.Context(), nil, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(all)
+	}
+	dora := &fixture{srv: f.srv, dir: f.dir, logs: f.logs, auth: ta, token: ta.addUser(t, "dora", "user")}
+	resp, _ := dora.send(t, "PUT", "/home/dora/a.txt", strings.NewReader("a"))
+	expectStatus(t, resp, http.StatusCreated)
+	createLink(t, admin, url.Values{"path": {"/home/dora/a.txt"}})
+	resp, _ = post(t, f.as("superadmin"), usersPath, "action=delete&user=dora&"+superPassword())
+	expectStatus(t, resp, http.StatusSeeOther)
+	if n := links(); n != 0 {
+		t.Errorf("%d links left into a deleted user's home", n)
+	}
+
+	// So do those into a home a user deleted elsewhere left behind, once
+	// a new user of that name gets in.
+	f.write(t, "home/erin/old.txt", "the old erin's")
+	f.write(t, "home/erin/"+homeOwner, "999999\n")
+	createLink(t, admin, url.Values{"path": {"/home/erin/old.txt"}})
+	erin := &fixture{srv: f.srv, dir: f.dir, logs: f.logs, auth: ta, token: ta.addUser(t, "erin", "user")}
+	erin.do(t, "GET", "/home/erin/")
+	if n := links(); n != 0 {
+		t.Errorf("%d links left into a home left behind", n)
+	}
+}
+
+// A rule for a folder without its "/" would never match: it is refused.
+func TestRuleForFolderWithoutSlash(t *testing.T) {
+	ta := newTestAuth(t)
+	f := newFixtureWith(t, ta)
+	f.write(t, "hr/pay.txt", "p")
+	add := func(path string) (*http.Response, string) {
+		return post(t, f.as("superadmin"), rulesPath, "action=add&subject=user&act=read&effect=deny&"+superPassword()+"&path="+url.QueryEscape(path), "Accept", "text/html")
+	}
+	if resp, body := add("/hr"); resp.StatusCode != http.StatusBadRequest || !strings.Contains(body, "!/hr/* (it and everything in it) or !/hr/ (its listing only)") {
+		t.Errorf("rule for /hr: %d %s", resp.StatusCode, body)
+	}
+	for _, p := range []string{"/hr/*", "/hr/", "/hr/pay.txt", "/not-yet"} {
+		if resp, _ := add(p); resp.StatusCode != http.StatusSeeOther {
+			t.Errorf("rule for %s: %d", p, resp.StatusCode)
+		}
 	}
 }

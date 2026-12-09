@@ -99,8 +99,14 @@ func TestUserCommands(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("GOFTP_DIR", dir)
+	// So do the rules for it, whoever they are for.
+	mustRun(t, "policy", "add", "user:alice", "/home/bob/*", "read")
+	mustRun(t, "policy", "add", "user:alice", "/home/bobby/*", "read")
 	if out := mustRun(t, "user", "delete", "bob"); !strings.Contains(out, "moved their home to the trash") {
 		t.Errorf("user delete: %q", out)
+	}
+	if out := mustRun(t, "policy", "list"); strings.Contains(out, "/home/bob/") || !strings.Contains(out, "/home/bobby/") {
+		t.Errorf("rules for the home of a deleted user:\n%s", out)
 	}
 	if out := mustRun(t, "user", "list"); strings.Contains(out, "bob") {
 		t.Errorf("deleted user listed:\n%s", out)
@@ -136,6 +142,21 @@ func TestPolicyCommands(t *testing.T) {
 		}
 	}
 	mustRun(t, "policy", "remove", "anonymous", "/public/*", "read")
+
+	// A rule for a folder without its "/" would never match.
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "hr"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "hr.txt"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOFTP_DIR", dir)
+	if out, err := run(t, "policy", "add", "user", "!/hr", "*"); err == nil || !strings.Contains(err.Error(), "!/hr/*") {
+		t.Errorf("rule for a folder without its slash: %v %q", err, out)
+	}
+	mustRun(t, "policy", "add", "user", "!/hr/*", "*")
+	mustRun(t, "policy", "add", "user", "/hr.txt", "read")
 	if _, err := run(t, "policy", "remove", "anonymous", "/public/*", "read"); err == nil {
 		t.Error("removed a missing rule")
 	}

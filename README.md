@@ -30,7 +30,7 @@ Postgres whose access is decided by [Casbin](https://casbin.org) policies.
 ## Quick start with Docker Compose
 
 ```sh
-cp .env.example .env && chmod 600 .env   # set POSTGRES_PASSWORD, e.g. $(openssl rand -hex 24)
+cp .env.example .env && chmod 600 .env   # set POSTGRES_PASSWORD and GOFTP_DB_PASSWORD, each e.g. $(openssl rand -hex 24)
 docker compose up -d --build
 docker compose exec goftp goftp user add alice --role superadmin
 ```
@@ -48,7 +48,9 @@ docker compose up -d
 `user add` prints a temporary password. Open http://localhost:8080, sign in
 and choose a new password; more users can then be added in the browser
 (see [Users and roles](#users-and-roles)). The database lives in the
-`pgdata` volume, the files in the `files` volume, unless `.env` names a
+`pgdata` volume, where goftp signs in as `goftp_app`, which owns its
+database and nothing else (`goftp`, the superuser, is for administering
+it); the files live in the `files` volume, unless `.env` names a
 directory to serve:
 
 ```sh
@@ -67,7 +69,14 @@ let goftp serve HTTPS itself with `GOFTP_TLS_DIR`, `GOFTP_TLS_CERT` and
 
 Superadmins manage users and access rules in the browser, under **Users and
 rules** in their account menu (`/.admin/`). Adding a user or resetting a
-password shows a temporary password once, for you to pass on. The page
+password shows a temporary password once, for you to pass on. Changing
+users there (adding one, a new password, turning two-factor sign-in off, a
+role, deleting one; all but home quotas) and adding or removing rules
+takes the superadmin's own password too and, if they sign in with
+two-factor, a code (form fields `password` and `code` for scripts), so
+that neither a stolen session nor a phished password with it can make a
+superadmin, open everything to everyone or take an account over. These
+checks count as sign-ins: up to 30 a minute. The page
 leaves the signed-in superadmin's own account alone, so nobody locks
 themselves out there; another superadmin or the command line can change it.
 
@@ -84,6 +93,10 @@ goftp user quota bob 10GiB           # how much his home may hold; none, or defa
 goftp user delete bob                # their home goes to the trash
 ```
 
+`goftp user delete` and `goftp policy add` look at the served folder
+(`--dir`, `GOFTP_DIR`) too, so run them where goftp's files are, e.g. with
+`docker compose exec goftp`.
+
 New and reset passwords are temporary: after signing in, users can do
 nothing but choose their own password (at least 12 characters), which ends
 all their other sessions.
@@ -93,14 +106,16 @@ all their other sessions.
 Users can sign in without their password, with a passkey: a key that their
 phone, computer or security key keeps and unlocks with a fingerprint, their
 face or a PIN. They add one under **Passkeys** in their account menu,
-confirming with their password, on each device (up to 10), and then pick
+confirming with their password (and, with two-factor sign-in, a code), on
+each device (up to 10), and then pick
 **Sign in with a passkey** on the sign-in page, or the passkey the browser
 offers under the username. A passkey works only on the site it was made on,
 by host name (as a proxy passes the `Host` header on), so a page made to
 look like it cannot use it. It is a second factor in itself: two-factor
-sign-in asks no code after one. A new temporary password (`goftp user
-passwd`, or **Users**) deletes the user's passkeys too, as after a break-in;
-changing one's own password keeps them. Browsers need a secure page for
+sign-in asks no code after one. Deleting a passkey signs out the sessions
+it signed in. A new temporary password (`goftp user passwd`, or **Users**)
+deletes the user's passkeys too, as after a break-in; changing one's own
+password keeps them. Browsers need a secure page for
 passkeys: HTTPS, or `http://localhost`.
 
 ### Two-factor sign-in
@@ -110,11 +125,15 @@ their password, under **Two-factor sign-in** in their account menu: they
 scan a QR code (or type its key) into the app, and give the code it shows
 to turn it on. That signs them out everywhere else, and shows 10 recovery
 codes once, each of which works once instead of a code, for a lost phone;
-new ones replace them, given the password. Codes are TOTP (RFC 6238: 6
+new ones replace them, given the password and a code. Codes are TOTP (RFC 6238: 6
 digits, 30 seconds, SHA-1, as apps expect), accepted 30 seconds early or
-late, and none works twice. Setting it up and turning it off take the
-password too, so that a stolen session cannot lock its user out; a setup
-not finished within 15 minutes has to start again. Wrong
+late, and none works twice. Setting it up takes the password too, so that
+a stolen session cannot lock its user out, and turning it off, new recovery
+codes, a passkey, an app password or a new password take the password
+and a code, so that
+a phishing page that got the password and a session cannot make itself a
+way in that lasts; a setup not finished within 15 minutes has to start
+again. Wrong
 codes count against the client's sign-in budget, and against the user's
 wherever they come from: after 5 in a row, the next waits a minute, then
 twice as long after each wrong one, up to a day, until one is right. A
@@ -122,7 +141,7 @@ sign-in waits for its code 5 minutes, 5 tries at most. For someone who lost
 both, a superadmin turns it off under **Users** (marked *two-factor*), or
 with `goftp user two-factor-off NAME`. App passwords still sign apps in
 over WebDAV without a code: they are made by a user already signed in,
-with their password, for one app each, and are revoked alone.
+with their password and a code, for one app each, and are revoked alone.
 
 | Role         | May                                                                                     |
 |--------------|-----------------------------------------------------------------------------------------|
@@ -143,10 +162,11 @@ goftp policy remove anonymous '/public/*' read
 ```
 
 `"/docs/*"` covers `/docs/` and everything below it; `"/docs/"` alone is
-just that listing. Listings only show what the visitor may open. Signed-in
-users may always do what anonymous visitors may. A symlink never grants
-more than the rules of where it leads: visitors need the rights for both
-the path they use and the path the link points to.
+just that listing. A rule for a folder written without its `/` (`/docs`)
+would never match, so it is refused. Listings only show what the visitor
+may open. Signed-in users may always do what anonymous visitors may. A
+symlink never grants more than the rules of where it leads: visitors need
+the rights for both the path they use and the path the link points to.
 
 A path starting with `!` denies, as in a `.gitignore`: it keeps its subject
 out of a path that broader rules open (on the **Rules** tab, choose "may
@@ -178,7 +198,9 @@ rules for `anonymous` allow, since anyone may sign out.
 the browser or app and system of each session (e.g. *Firefox on macOS*),
 the address it was last used from, and when (noted at most once a minute).
 A device they do not know can be signed out there, or all but the one in
-hand at once; then they should change their password.
+hand at once; then they should change their password, which revokes their
+app passwords, and delete the passkeys they did not add, under
+**Passkeys**.
 
 ## Personal folders
 
@@ -207,18 +229,22 @@ no limit, `default` for `homes.quota`). What its user deleted from it
 counts too while it is in the trash, so deleting makes room once the trash
 is emptied, and each folder counts 4 KiB, as it takes that much of most
 disks. Uploads, new folders, copies and moves that would go past it, also
-through upload links into the home, get `507 Insufficient Storage`. **My files**
-shows how much the home holds, with a bar when it has a quota.
+through upload links into the home, get `507 Insufficient Storage`. An
+upload that replaces a file may use that file's room, so an unfinished
+resumable one may hold up to that much over the quota until it is stored
+or removed. **My files** shows how much the home holds, with a bar when it
+has a quota.
 
 Deleting a user moves their home to the trash, and removes the rules for
-paths in it. Superadmins see it there, but not what is in it: they may
-delete it for good, or restore it once a user of that name exists again,
-for whom it then is (an empty home of theirs gives way), along with what
-they had deleted from it. Until then, what they deleted is nobody's: a new
-user of the same name does not see it. With the trash off, their home is
-deleted for good. A hidden `.goftp-owner` file in each home notes whose it
-is, so a home that a deleted user left behind goes to the trash before a
-new user of the same name gets in.
+paths in it (also spelled otherwise, where the file system finds that) and
+everyone's links into it. Superadmins see it there, but not what is in
+it: they may delete it for good, or restore it once a user of that name
+exists again, for whom it then is (an empty home of theirs gives way),
+along with what they had deleted from it. Until then, what they deleted
+is nobody's: a new user of the same name does not see it. With the trash
+off, their home is deleted for good. A hidden `.goftp-owner` file in each
+home notes whose it is, so a home that a deleted user left behind goes to
+the trash before a new user of the same name gets in.
 
 ### Sharing folders with people
 
@@ -262,6 +288,8 @@ goftp user add alice --role superadmin
 goftp --dir /srv/files --addr :8080       # same as: goftp serve ...
 ```
 
+goftp needs a role that owns its database, not a superuser.
+
 The schema is created or upgraded on startup (`goftp migrate` does just
 that). Every setting can also come from a config file (`--config`, see
 [`config.example.yaml`](config.example.yaml)) or a `GOFTP_*` environment
@@ -289,10 +317,12 @@ password. Scripts turn it on with `action=start` and `password` (which
 answers with the `secret` and `otpauth://` `uri` for the app) and then
 `action=confirm`
 with `code` (answering with the `recovery_codes` and a new `token`), and
-off with `action=off` and `password`, all on `POST /.auth/two-factor`.
+off with `action=off`, `password` and `code`, all on `POST
+/.auth/two-factor`.
 
-A temporary password is changed with `POST /.auth/password`
-(`{"current_password":"...","new_password":"..."}`), which returns a new
+A password is changed with `POST /.auth/password`
+(`{"current_password":"...","new_password":"..."}`, and `"code"` with
+two-factor sign-in unless the password is temporary), which returns a new
 token. `POST /.auth/logout` ends the session. Sessions last
 `auth.session_ttl` (12h).
 
@@ -357,9 +387,11 @@ curl -X PATCH -H "$auth" -H "Tus-Resumable: 1.0.0" -H "Upload-Offset: $off" \
 What arrives is kept even when the connection drops, in a hidden
 `.goftp-*.upload` file next to the file it becomes, which is checked like
 any other upload when it starts and stored like one once complete. Only
-whoever started an upload can continue it. An upload nothing arrives for
-is removed after `upload.resume_window` (24 hours by default); `DELETE`
-on its URL cancels it at once.
+whoever started an upload can continue it, and one through an upload link
+only while the link works, from where it may be used. An upload nothing
+arrives for (a `PATCH` without data does not count) is removed after
+`upload.resume_window` (24 hours by default); `DELETE` on its URL cancels
+it at once.
 
 ## Downloading folders
 
@@ -367,7 +399,9 @@ on its URL cancels it at once.
 read, as one zip (`curl -OJ -H "Authorization: Bearer $TOKEN"
 "https://host/dir/?zip"`). Tick entries to zip only those (`?zip&pick=a.txt&pick=photos`).
 The zip is streamed as it is made, and files are stored without
-compression: most large files do not compress anyway.
+compression: most large files do not compress anyway. Like copies, a zip
+stops at 100,000 entries or 64 folders deep, and then ends with a note,
+`ZIP INCOMPLETE.txt`: download the folders in it one by one.
 
 ## Previews
 
@@ -433,9 +467,12 @@ Deleting a folder deletes everything in it, and moving or renaming one
 moves everything in it. Both are refused while something in it is being
 uploaded, when the visitor may not delete (and, to move it, read) all of
 it, and when another disk is mounted inside: what is in a folder gets new
-paths, where other rules may apply. Copies hold what the visitor may read,
-as a zip would, and are refused before they start if the visitor may not
-create all of it where it goes. Nothing replaces an existing entry.
+paths, where other rules may apply. Moving or renaming one is also
+refused while data of a resumable upload into it arrives; one that waits
+meanwhile has to start again, and deleting the folder ends it. Copies hold
+what the visitor may read, as a zip would, and are refused before they
+start if the visitor may not create all of it where it goes. Nothing
+replaces an existing entry.
 Scripts:
 
 ```sh
@@ -520,13 +557,16 @@ which signs what it pushes, once, and keeps it in the database.
 
 A link never gives more than its creator may still read and share: it
 stops working when they lose those rights. It follows what it leads to
-when that is renamed or moved, and ends when that is deleted, even if it
-is put back from the trash, so that it never leads to something made in
-its place; a file uploaded again keeps its links. **Shared**, next to
+when that is renamed or moved, and ends when that is deleted (also with
+the home it is in, when its user is), even if it is put back from the
+trash, so that it never leads to something made in its place; a file
+uploaded again keeps its links. **Shared**, next to
 **Files** in the top bar, lists your
 links, and for superadmins everyone's, with how often each was used and
 when it was last opened, to revoke them. Deleting a user, or giving them a
-new temporary password, ends their links and folder shares too. Scripts:
+new temporary password, ends their links and folder shares too. Until its
+password is given, a link shows nothing of itself, not even whose it is,
+on its error pages either. Scripts:
 
 ```sh
 curl -H "Authorization: Bearer $TOKEN" -d action=create -d path=/docs/report.pdf -d expires=7d https://host/.shares/
@@ -550,8 +590,9 @@ address (your home, if you have one) and makes app passwords.
 
 Apps sign in with your username and an **app password**, never your own
 password: make one for each app or device, so that you can revoke one
-without the others. Making one takes your password, so that a stolen
-session cannot become an app password. It is shown once (only a hash is stored), may be typed
+without the others. Making one takes your password (and, with two-factor
+sign-in, a code: add `-d code=...`), so that a stolen session cannot become
+an app password. It is shown once (only a hash is stored), may be typed
 without its dashes, and stops working when revoked, when you change your
 password, or when you are given a new temporary one. Each user may have
 20. Scripts:
@@ -587,15 +628,23 @@ address, username and app password as a WebDAV account; Finder opens it
 with Go → Connect to Server. goftp keeps the modification times that
 apps send with uploads (`X-OC-Mtime`) or set afterwards (`PROPPATCH` of
 `getlastmodified`, or Windows' `Win32LastModifiedTime`), and reports how
-much room a home has left (RFC 4331). Limits:
+much room your home has left (RFC 4331); in folders shared with you, how
+full their owner's home is is not shown. Limits:
 
 - Names that start with a dot are not synced, as goftp hides them: exclude
   them in the app. macOS's `.DS_Store` and `._` files are taken and
   dropped.
-- Other properties than modification times are refused. Locks are
-  advisory: they keep other WebDAV clients that ask from taking the same
-  lock, and nothing else. Each user may hold 1,000; only they may refresh
-  or end theirs.
+- Other properties than modification times are refused. A `PROPFIND`
+  names up to 64 properties, each in up to 128 bytes with its namespace as
+  answers write it, and lists a folder in up to 64 MiB (some 80,000
+  entries with all their properties); a larger answer is refused (403).
+- Locks are advisory: they keep other WebDAV clients that ask from taking
+  the same lock, and nothing else. A folder is locked alone, whatever the
+  `Depth`. Each user may hold 100, one of each path; only they may refresh
+  theirs, while they may still change what it locks. Who may delete or
+  overwrite what a lock is on, and superadmins, may end it; a lock whose
+  holder may no longer change it keeps nobody out, and deleting, moving or
+  renaming it, on the site too, ends the lock.
 - A file that a PUT, MOVE or COPY replaces is gone, as on the site; a
   folder that a MOVE or COPY replaces goes to the trash, once the move or
   copy worked. `If-Match` and `If-Unmodified-Since` make changes depend on
@@ -618,7 +667,11 @@ Wrong app passwords count against the client's sign-in budget
   are, as codes are made from them: whoever reads the database can make
   codes, but still needs the password.
 - Failed sign-ins (and wrong current passwords) are rate limited per client
-  (`limiter.*`), and each user can sign in at most 30 times a minute.
+  (`limiter.*`), and each user can sign in at most 30 times a minute. An
+  IPv6 client is its /64; its /56 and /48 together may fail 4 and 8 times
+  as often, as whoever has one has many /64s. Past 50 times a client's
+  budget of failures from all clients in a window, clients that failed in
+  it wait for the next one, while those that have not still sign in.
   Behind a reverse proxy, set `server.proxy_header` (`X-Forwarded-For`)
   and `server.trusted_proxies`, otherwise every client shares the proxy's
   budget and the server cannot tell that requests arrived over HTTPS;
@@ -663,13 +716,24 @@ Wrong app passwords count against the client's sign-in budget
   give them a short life, a password, a limit of files or of size. Into a
   home, they stop at its quota.
 - Rules compare paths as spelled. On a file system that finds names in
-  other spellings too (ignoring case or Unicode normalization), goftp
-  compares them as that file system does where the kernel tells how names
-  are stored, as on macOS, and otherwise refuses to serve the folder (FAT,
-  NTFS on Windows, case-insensitive ZFS or ext4 folders): serve a folder
-  on a case-sensitive file system there.
-- Copies stop at 100,000 entries or 64 folders deep, as symlinks can make
-  a folder hold far more than the disk does.
+  other spellings too (ignoring case, fully, as "ſ" for "s" or "ß" for
+  "ss", or Unicode normalization), goftp compares them as that file
+  system does, and checks rules against names as they are stored, where
+  the kernel tells that, as on macOS; otherwise it refuses to serve the
+  folder (FAT, NTFS on Windows, case-insensitive ZFS or ext4 folders):
+  serve a folder on a case-sensitive file system there. Inside the
+  served folder, what is on a FAT, exFAT, NTFS, SMB, HFS+ or ISO 9660
+  disk mounted there, or in an ext4 folder that ignores case (`chattr
+  +F`), or on macOS on a disk that ignores case where the served folder
+  does not, is not served, and the log says so. A case-insensitive ZFS
+  dataset mounted inside, or a folder moved into one that ignores case,
+  is not noticed: do not mount or make those there.
+- Copies and zips stop at 100,000 entries or 64 folders deep, as symlinks
+  can make a folder hold far more than the disk does.
+- With Docker Compose, goftp signs in to Postgres as `goftp_app`, which
+  owns goftp's database but is no superuser, and the Postgres container
+  keeps only the capabilities its entrypoint needs (see
+  [Upgrading](#upgrading)).
 
 ## Troubleshooting
 
@@ -683,21 +747,22 @@ passwords ignore case and surrounding spaces).
 ## Deploying
 
 Every push to `main` that passes CI is deployed to a Linux server with
-Docker Compose: the `docker` job publishes the image to `ghcr.io` (see
+Docker Compose: once the tests and govulncheck passed, the `docker` job
+publishes the image to `ghcr.io` (see
 [Quick start](#quick-start-with-docker-compose)), and the `deploy` job sends
 its digest over SSH. The key GitHub signs in with runs nothing but
 [`deploy/deploy.sh`](deploy/deploy.sh) there, which pulls exactly that
 image and restarts goftp with it. If goftp does not keep running, the
 script puts the image that ran before back and the job fails; goftp's last
 logs go to the server's journal (`journalctl -t goftp-deploy`), not to the
-public CI log. The server needs to reach `ghcr.io`, and the
-`postgres:18-alpine` image once.
+public CI log. The server needs to reach `ghcr.io`, and Docker Hub once
+for the Postgres image (pinned by digest in `docker-compose.yml`).
 
 A leaked key can therefore only deploy images published to that
 repository, in the setup the server has: the script, `docker-compose.yml`
 and `.env` belong to root, and the key cannot change them. When
 `deploy/deploy.sh` or `docker-compose.yml` change here, install them on the
-server again, as below.
+server again, as below; see [Upgrading](#upgrading) first.
 
 Once, on the server, as root, in a clone of this repository: a user to
 deploy as (in the `docker` group, which is as good as root on that
@@ -768,6 +833,63 @@ cd /opt/goftp && sudo -u deploy sh -c 'docker image tag goftp:previous goftp:lat
 Older versions skip database migrations they do not know, so going back
 works as long as migrations only add to the schema.
 
+## Upgrading
+
+goftp upgrades its database schema itself when it starts. Some changes to
+`docker-compose.yml` need a step by hand first. A server that deploys from
+CI keeps its own copy, which changes only when you install the new one, so
+it keeps working as it is until then.
+
+### The database role (`GOFTP_DB_PASSWORD`)
+
+goftp used to sign in to Postgres as `goftp`, the superuser the database
+was made with, so a flaw in goftp could reach all of Postgres and the
+container it runs in. It now signs in as `goftp_app`, which owns the
+`goftp` database and nothing else. The Postgres image is now pinned by
+digest, and its container keeps only the capabilities its entrypoint
+needs. A new database gets the role when it is made; Compose refuses to
+start without `GOFTP_DB_PASSWORD` in `.env`.
+
+For a database made before, as root in the directory goftp runs from
+(`/opt/goftp` when deployed), while the old `docker-compose.yml` is still
+there: add the password to `.env`, then make the role and give it what is
+goftp's (`REASSIGN OWNED` cannot take what the superuser that made the
+database owns, so each table goes by hand, with its indexes and
+sequences):
+
+```sh
+printf '\nGOFTP_DB_PASSWORD=%s\n' "$(openssl rand -hex 24)" >> .env
+docker compose exec -T postgres psql -U goftp -d goftp -v ON_ERROR_STOP=1 \
+  -v password="$(sed -n 's/^GOFTP_DB_PASSWORD=//p' .env)" <<'SQL'
+CREATE ROLE goftp_app LOGIN PASSWORD :'password';
+ALTER DATABASE goftp OWNER TO goftp_app;
+ALTER SCHEMA public OWNER TO goftp_app;
+DO $$
+DECLARE t regclass;
+BEGIN
+  FOR t IN SELECT c.oid FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+    WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p') AND c.relowner = 'goftp'::regrole
+  LOOP
+    EXECUTE format('ALTER TABLE %s OWNER TO goftp_app', t);
+  END LOOP;
+END $$;
+SQL
+```
+
+Then, from a clone of this repository, install the new files and restart
+with them:
+
+```sh
+install -o root -g deploy -m 640 docker-compose.yml /opt/goftp/
+install -o root -g deploy -m 750 deploy/deploy.sh /opt/goftp/
+cd /opt/goftp && sudo -u deploy docker compose up -d --no-build
+```
+
+If goftp then cannot sign in (`docker compose logs goftp` says
+`password authentication failed for user "goftp_app"`), the role is
+missing or its password is not the one in `.env`; the old
+`docker-compose.yml` still works meanwhile.
+
 ## Development
 
 ```sh
@@ -779,5 +901,5 @@ GOFTP_TEST_DATABASE_URL="postgres://postgres:secret@localhost/goftp_test" go tes
 [CI](.github/workflows/ci.yml) runs these with Postgres on every pull request,
 along with gofmt, `go vet`, builds for Windows, macOS and FreeBSD,
 [govulncheck](https://go.dev/doc/security/vuln/) (also weekly) and a build
-of the Docker image for amd64 and arm64. For `main`, it publishes the image
-to `ghcr.io` and deploys it (see [Deploying](#deploying)).
+of the Docker image for amd64 and arm64 once those passed. For `main`, it
+publishes the image to `ghcr.io` and deploys it (see [Deploying](#deploying)).

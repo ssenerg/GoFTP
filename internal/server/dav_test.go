@@ -48,7 +48,7 @@ func davAs(t *testing.T, f *fixture, name string) *davClient {
 	if err != nil {
 		t.Fatal(err)
 	}
-	password, _, err := f.auth.svc.CreateAppPassword(t.Context(), u, "test", testPassword(name))
+	password, _, err := f.auth.svc.CreateAppPassword(t.Context(), u, "test", testPassword(name), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -165,7 +165,7 @@ func TestDavSignIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	password, _, err := svc.CreateAppPassword(ctx, u, "laptop", testPassword(name))
+	password, _, err := svc.CreateAppPassword(ctx, u, "laptop", testPassword(name), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -211,7 +211,7 @@ func TestDavSignIn(t *testing.T) {
 	}
 
 	// Revoked ones stop working, and so do all once the password changes.
-	revoked, ap, err := svc.CreateAppPassword(ctx, u, "phone", testPassword(name))
+	revoked, ap, err := svc.CreateAppPassword(ctx, u, "phone", testPassword(name), "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -224,7 +224,7 @@ func TestDavSignIn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.ChangePassword(ctx, sess.User, testPassword(name), "another long password"); err != nil {
+	if _, err := svc.ChangePassword(ctx, sess.User, testPassword(name), "", "another long password"); err != nil {
 		t.Fatal(err)
 	}
 	resp, body = propfind(basicAuthHeader(name, password))
@@ -237,7 +237,7 @@ func TestDavSignIn(t *testing.T) {
 	if u, err = svc.UserNamed(ctx, name); err != nil {
 		t.Fatal(err)
 	}
-	fresh, _, err := svc.CreateAppPassword(ctx, u, "new laptop", "another long password")
+	fresh, _, err := svc.CreateAppPassword(ctx, u, "new laptop", "another long password", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -691,6 +691,11 @@ func TestDavLocks(t *testing.T) {
 	expectStatus(t, resp, http.StatusNoContent)
 	resp, _ = lock(dav, "/.dav/docs/a.txt", "shared", "0")
 	expectStatus(t, resp, http.StatusOK)
+	// One lock of a path each, as listings show every lock.
+	if resp, _ := lock(dav, "/.dav/docs/a.txt", "shared", "0"); resp.StatusCode != http.StatusLocked {
+		t.Errorf("a second lock of the same user: %d", resp.StatusCode)
+	}
+	expectStatus(t, respOf(lock(davAs(t, f, userOfRole("admin")), "/.dav/docs/a.txt", "shared", "0")), http.StatusOK)
 	// Deleting the file ends its locks.
 	resp, _ = dav.do(t, "DELETE", "/.dav/docs/a.txt")
 	expectStatus(t, resp, http.StatusNoContent)
@@ -1066,12 +1071,13 @@ func lockRequest(t *testing.T, d *davClient, uri, owner string, headers ...strin
 		`<D:locktype><D:write/></D:locktype><D:owner>`+owner+`</D:owner></D:lockinfo>`), append([]string{"Depth", "0"}, headers...)...)
 }
 
-// Locks are their users': others may not end or refresh them, and each
-// user takes only so many.
+// Locks are their users': others may not refresh them, nor end them unless
+// they may delete or overwrite what they lock, and each user takes only so
+// many.
 func TestDavLockOwners(t *testing.T) {
 	f, dav := newDavFixture(t)
 	f.write(t, "docs/a.txt", "a")
-	admin := davAs(t, f, userOfRole("admin"))
+	admin, operator := davAs(t, f, userOfRole("admin")), davAs(t, f, userOfRole("operator"))
 
 	resp, _ := lockRequest(t, dav, "/.dav/docs/a.txt", "me")
 	expectStatus(t, resp, http.StatusOK)
@@ -1079,14 +1085,17 @@ func TestDavLockOwners(t *testing.T) {
 	if resp, _ := admin.do(t, "LOCK", "/.dav/docs/a.txt", "If", "(<"+token+">)"); resp.StatusCode != http.StatusForbidden {
 		t.Errorf("refreshed by another user: %d", resp.StatusCode)
 	}
-	if resp, _ := admin.do(t, "UNLOCK", "/.dav/docs/a.txt", "Lock-Token", "<"+token+">"); resp.StatusCode != http.StatusForbidden {
-		t.Errorf("ended by another user: %d", resp.StatusCode)
+	if resp, _ := operator.do(t, "UNLOCK", "/.dav/docs/a.txt", "Lock-Token", "<"+token+">"); resp.StatusCode != http.StatusForbidden {
+		t.Errorf("ended by a user who may only add files: %d", resp.StatusCode)
 	}
-	resp, _ = dav.do(t, "UNLOCK", "/.dav/docs/a.txt", "Lock-Token", "<"+token+">")
+	resp, _ = admin.do(t, "UNLOCK", "/.dav/docs/a.txt", "Lock-Token", "<"+token+">")
 	expectStatus(t, resp, http.StatusNoContent)
 
-	if resp, _ := lockRequest(t, dav, "/.dav/docs/a.txt", strings.Repeat("x", maxLockOwner+1)); resp.StatusCode != http.StatusBadRequest {
-		t.Errorf("a long owner: %d", resp.StatusCode)
+	// Owners are measured as answers write them.
+	for _, owner := range []string{strings.Repeat("x", maxLockOwner+1), strings.Repeat(`"`, maxLockOwner/len("&#34;")+1)} {
+		if resp, _ := lockRequest(t, dav, "/.dav/docs/a.txt", owner); resp.StatusCode != http.StatusBadRequest {
+			t.Errorf("a long owner: %d", resp.StatusCode)
+		}
 	}
 	defer func(n int) { maxUserLocks = n }(maxUserLocks)
 	maxUserLocks = 2
@@ -1242,6 +1251,8 @@ func TestDavPropLimits(t *testing.T) {
 		return `<D:prop xmlns:z="` + space + `">` + strings.Repeat("<z:a/>", n) + `</D:prop>`
 	}
 	ok, long := "urn:x", "urn:"+strings.Repeat("x", maxDavPropName)
+	// Short once read, but each " is written as &#34;.
+	quoted := strings.Repeat("&#34;", maxDavPropName/2)
 	for _, tc := range []struct {
 		method, body string
 		want         int
@@ -1249,6 +1260,7 @@ func TestDavPropLimits(t *testing.T) {
 		{"PROPFIND", `<D:propfind xmlns:D="DAV:">` + props(maxDavProps, ok) + `</D:propfind>`, http.StatusMultiStatus},
 		{"PROPFIND", `<D:propfind xmlns:D="DAV:">` + props(maxDavProps+1, ok) + `</D:propfind>`, http.StatusBadRequest},
 		{"PROPFIND", `<D:propfind xmlns:D="DAV:">` + props(1, long) + `</D:propfind>`, http.StatusBadRequest},
+		{"PROPFIND", `<D:propfind xmlns:D="DAV:">` + props(1, quoted) + `</D:propfind>`, http.StatusBadRequest},
 		{"PROPPATCH", `<D:propertyupdate xmlns:D="DAV:"><D:set>` + props(maxDavProps/2, ok) + `</D:set><D:remove>` +
 			props(maxDavProps/2+1, ok) + `</D:remove></D:propertyupdate>`, http.StatusBadRequest},
 		{"PROPPATCH", `<D:propertyupdate xmlns:D="DAV:"><D:set>` + props(1, long) + `</D:set></D:propertyupdate>`, http.StatusBadRequest},
@@ -1257,5 +1269,140 @@ func TestDavPropLimits(t *testing.T) {
 		if resp.StatusCode != tc.want {
 			t.Errorf("%s of %d bytes: %d, want %d", tc.method, len(tc.body), resp.StatusCode, tc.want)
 		}
+	}
+
+	// A property named again is answered once.
+	resp, body := dav.send(t, "PROPFIND", "/.dav/docs/a.txt", strings.NewReader(`<D:propfind xmlns:D="DAV:">`+props(maxDavProps, ok)+
+		`</D:propfind>`), "Depth", "0")
+	if resp.StatusCode != http.StatusMultiStatus || strings.Count(body, "<x:a ") != 1 {
+		t.Errorf("a property named %d times: %d %s", maxDavProps, resp.StatusCode, body)
+	}
+	// Answers too large are refused, not sent.
+	defer func(n int) { maxDavAnswer = n }(maxDavAnswer)
+	maxDavAnswer = 4 << 10
+	for i := range 10 {
+		f.write(t, fmt.Sprintf("docs/%d.txt", i), "")
+	}
+	resp, body = dav.do(t, "PROPFIND", "/.dav/docs/", "Depth", "1")
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "64 MiB") {
+		t.Errorf("a large answer: %d %s", resp.StatusCode, body)
+	}
+	expectStatus(t, respOf(dav.do(t, "PROPFIND", "/.dav/docs/", "Depth", "0")), http.StatusMultiStatus)
+}
+
+// A lock lasts as long as its holder may change what it locks; whoever may
+// delete or overwrite that may end it, and changes on the site end it.
+func TestDavLockRights(t *testing.T) {
+	ta := newTestAuth(t)
+	f := newFixtureWith(t, ta, withHomes)
+	doraSite := f.signedIn(ta.addUser(t, "dora", "user"))
+	ta.addUser(t, "erin", "user")
+	ta.addUser(t, "finn", "user")
+	for _, name := range []string{"a.txt", "b.txt", "c.txt"} {
+		f.write(t, "home/dora/docs/"+name, name)
+	}
+	dora, erin, finn := davAs(t, f, "dora"), davAs(t, f, "erin"), davAs(t, f, "finn")
+	lockOf := func(d *davClient, name string) string {
+		t.Helper()
+		resp, _ := lockRequest(t, d, "/.dav/home/dora/docs/"+name, "me")
+		expectStatus(t, resp, http.StatusOK)
+		return resp.Header.Get("Lock-Token")
+	}
+
+	id := grant(t, doraSite, "/home/dora/docs", "erin", "edit")
+	token := lockOf(erin, "a.txt")
+	if resp, _ := lockRequest(t, dora, "/.dav/home/dora/docs/a.txt", "me"); resp.StatusCode != http.StatusLocked {
+		t.Errorf("dora's lock while erin may write: %d", resp.StatusCode)
+	}
+	if resp, _ := finn.do(t, "UNLOCK", "/.dav/home/dora/docs/a.txt", "Lock-Token", token); resp.StatusCode != http.StatusForbidden {
+		t.Errorf("ended by finn: %d", resp.StatusCode)
+	}
+	expectStatus(t, respOf(dora.do(t, "UNLOCK", "/.dav/home/dora/docs/a.txt", "Lock-Token", token)), http.StatusNoContent)
+
+	token = lockOf(erin, "a.txt")
+	lockOf(erin, "b.txt")
+	expectStatus(t, respOf(post(t, doraSite, sharesPath, "action=ungrant&id="+strconv.FormatInt(id, 10))), http.StatusNoContent)
+	// Erin may no longer write there: her locks are not refreshed, and
+	// keep nobody out.
+	if resp, _ := erin.do(t, "LOCK", "/.dav/home/dora/docs/a.txt", "If", "("+token+")"); resp.StatusCode != http.StatusForbidden {
+		t.Errorf("refreshed without the rights: %d", resp.StatusCode)
+	}
+	for _, name := range []string{"a.txt", "b.txt"} {
+		lockOf(dora, name)
+	}
+
+	// Renaming, moving or deleting on the site ends the locks there.
+	lockOf(dora, "c.txt")
+	expectStatus(t, respOf(post(t, doraSite, "/home/dora/docs/", "rename=a.txt&to=a2.txt")), http.StatusCreated)
+	expectStatus(t, respOf(post(t, doraSite, "/home/dora/", "folder=sub")), http.StatusCreated)
+	expectStatus(t, respOf(post(t, doraSite, "/home/dora/docs/", "move=b.txt&into=/home/dora/sub")), http.StatusCreated)
+	expectStatus(t, respOf(doraSite.do(t, "DELETE", "/home/dora/docs/c.txt")), http.StatusNoContent)
+	for _, name := range []string{"a.txt", "b.txt", "c.txt"} {
+		f.write(t, "home/dora/docs/"+name, "new")
+	}
+	grant(t, doraSite, "/home/dora/docs", "erin", "edit")
+	for _, name := range []string{"a.txt", "b.txt", "c.txt"} {
+		lockOf(erin, name)
+	}
+}
+
+// A lock is shallow but on a file: a deep one of a free name or a folder
+// would keep everyone from locking what is in a folder made there, or in
+// it. It is kept only if the empty file a free name gets is made.
+func TestDavLockDepth(t *testing.T) {
+	f, dav := newDavFixture(t)
+	f.write(t, "docs/a.txt", "a")
+	f.write(t, "drop/box/x.txt", "x")
+	if _, err := f.auth.svc.AddPolicy(auth.Subject(userOfRole("operator")), "!/drop/*", auth.ActRead); err != nil {
+		t.Fatal(err)
+	}
+	admin, operator := davAs(t, f, userOfRole("admin")), davAs(t, f, userOfRole("operator"))
+	deepLock := func(d *davClient, uri string, headers ...string) (*http.Response, string) {
+		t.Helper()
+		return d.send(t, "LOCK", uri, strings.NewReader(`<D:lockinfo xmlns:D="DAV:"><D:lockscope><D:exclusive/></D:lockscope>`+
+			`<D:locktype><D:write/></D:locktype></D:lockinfo>`), append([]string{"Depth", "infinity"}, headers...)...)
+	}
+
+	if resp, body := deepLock(dav, "/.dav/docs/a.txt"); resp.StatusCode != http.StatusOK || !strings.Contains(body, "<D:depth>infinity</D:depth>") {
+		t.Errorf("a file: %d %s", resp.StatusCode, body)
+	}
+	if resp, body := deepLock(dav, "/.dav/docs/new.txt"); resp.StatusCode != http.StatusCreated || !strings.Contains(body, "<D:depth>0</D:depth>") {
+		t.Errorf("a free name: %d %s", resp.StatusCode, body)
+	}
+	if resp, _ := deepLock(dav, "/.dav/docs/later", "If-Match", `"nope"`); resp.StatusCode != http.StatusPreconditionFailed {
+		t.Errorf("a free name, failing its precondition: %d", resp.StatusCode)
+	}
+	expectStatus(t, respOf(dav.do(t, "MKCOL", "/.dav/docs/later")), http.StatusCreated)
+	expectStatus(t, respOf(lockRequest(t, admin, "/.dav/docs/later/x.txt", "me")), http.StatusCreated)
+
+	// The operator may add files to the box, not read it.
+	if _, body := deepLock(operator, "/.dav/drop/box", "If-Match", `"nope"`); strings.Contains(body, "infinity") {
+		t.Errorf("a folder its holder may not read: %s", body)
+	}
+	expectStatus(t, respOf(lockRequest(t, admin, "/.dav/drop/box/x.txt", "me")), http.StatusOK)
+}
+
+// Those a folder is shared with see nothing of the rest of the home: not
+// how full it is, nor when it changed.
+func TestDavSharedHome(t *testing.T) {
+	ta := newTestAuth(t)
+	f := newFixtureWith(t, ta, withHomes, func(cfg *config.Config) { cfg.Homes.Quota = 1 << 20 })
+	doraSite := f.signedIn(ta.addUser(t, "dora", "user"))
+	ta.addUser(t, "erin", "user")
+	f.write(t, "home/dora/docs/a.txt", "a")
+	f.write(t, "home/dora/private.txt", "secret")
+	grant(t, doraSite, "/home/dora/docs", "erin", "edit")
+	erin := davAs(t, f, "erin")
+
+	quota := `<D:propfind xmlns:D="DAV:"><D:prop><D:quota-used-bytes/><D:quota-available-bytes/></D:prop></D:propfind>`
+	if e := erin.propfind(t, "/.dav/home/dora/docs/", "0", quota)["/.dav/home/dora/docs/"]; e[200].Used != "" || e[200].Available != "" ||
+		!strings.Contains(e[404].Raw, "quota-used-bytes") {
+		t.Errorf("quota of a shared folder: %+v", e)
+	}
+	if e := erin.propfind(t, "/.dav/home/erin/", "0", quota)["/.dav/home/erin/"]; e[200].Used != "0" {
+		t.Errorf("quota of her own home: %+v", e)
+	}
+	if way := erin.propfind(t, "/.dav/home/", "1", "")["/.dav/home/dora/"][200]; way.Modified != "Thu, 01 Jan 1970 00:00:00 GMT" {
+		t.Errorf("the way to the shared folder: %+v", way)
 	}
 }

@@ -262,8 +262,18 @@ func (s *Server) davPropfind(c fiber.Ctx, urlPath string) error {
 			return fiber.ErrBadRequest
 		}
 	}
-	if req.Prop != nil && !davPropsFit(req.Prop.Names) {
-		return errTooManyProps
+	if req.Prop != nil {
+		if !davPropsFit(req.Prop.Names) {
+			return errTooManyProps
+		}
+		// Each property once, as answers repeat them for every entry listed.
+		names := req.Prop.Names[:0]
+		for _, n := range req.Prop.Names {
+			if !slices.ContainsFunc(names, func(m xmlName) bool { return m.XMLName == n.XMLName }) {
+				names = append(names, n)
+			}
+		}
+		req.Prop.Names = names
 	}
 	allow := s.visitorRules(c)
 	var res []davResource
@@ -283,7 +293,7 @@ func (s *Server) davPropfind(c fiber.Ctx, urlPath string) error {
 		}
 		_ = f.Close()
 	case statusOf(err) == fiber.StatusNotFound && len(s.davWays(c, urlPath)) > 0:
-		res = append(res, s.wayHome(urlPath))
+		res = append(res, wayHome(urlPath))
 	default:
 		return err
 	}
@@ -292,7 +302,7 @@ func (s *Server) davPropfind(c fiber.Ctx, urlPath string) error {
 	if depth == "1" && res[0].dir {
 		for _, next := range s.davWays(c, urlPath) {
 			if !slices.ContainsFunc(res[1:], func(r davResource) bool { return r.path == next }) {
-				res = append(res, s.wayHome(next))
+				res = append(res, wayHome(next))
 			}
 		}
 	}
@@ -332,6 +342,9 @@ func (s *Server) davPropfind(c fiber.Ctx, urlPath string) error {
 			propstat(&b, found.String(), "200 OK")
 		}
 		b.WriteString("</D:response>")
+		if b.Len() > maxDavAnswer {
+			return errDavAnswer
+		}
 	}
 	b.WriteString("</D:multistatus>")
 	c.Set(fiber.HeaderContentType, "application/xml; charset=utf-8")
@@ -339,13 +352,10 @@ func (s *Server) davPropfind(c fiber.Ctx, urlPath string) error {
 }
 
 // wayHome describes the folder at urlPath on the way to a home, or to a
-// shared folder, which says nothing of what else it holds.
-func (s *Server) wayHome(urlPath string) davResource {
-	r := davResource{path: urlPath, dir: true, mod: time.Now()}
-	if info, err := s.root.Stat(rootName(urlPath)); err == nil {
-		r.mod = info.ModTime()
-	}
-	return r
+// shared folder, which says nothing of what else it holds: not even when
+// it changed, so its time is fixed.
+func wayHome(urlPath string) davResource {
+	return davResource{path: urlPath, dir: true, mod: time.Unix(0, 0)}
 }
 
 // davProp returns the property name of r, as XML, if it has it.
@@ -386,7 +396,7 @@ func (s *Server) davProp(c fiber.Ctx, r davResource, name xml.Name) (string, boo
 	case "lockdiscovery":
 		v = r.locks
 	case "quota-used-bytes", "quota-available-bytes":
-		used, avail, ok := s.davQuota(r)
+		used, avail, ok := s.davQuota(c, r)
 		if !ok || name.Local == "quota-used-bytes" && used < 0 {
 			return "", false
 		}
@@ -401,13 +411,17 @@ func (s *Server) davProp(c fiber.Ctx, r davResource, name xml.Name) (string, boo
 }
 
 // davQuota returns how much the folder r holds and how much more it may
-// (RFC 4331): in a home with a quota, against it; elsewhere, how much the
-// disk takes before upload.min_free, with used -1 as it is not counted.
-func (s *Server) davQuota(r davResource) (used, avail int64, ok bool) {
+// (RFC 4331): in the visitor's home with a quota, against it; in others'
+// homes, nothing, as how full a home is is its owner's; elsewhere, how much
+// the disk takes before upload.min_free, with used -1 as it is not counted.
+func (s *Server) davQuota(c fiber.Ctx, r davResource) (used, avail int64, ok bool) {
 	if !r.dir || r.real == "" {
 		return 0, 0, false
 	}
 	if name, isHome := s.homeName(r.real); isHome {
+		if inHome(s.folded(s.homeOf(userOf(c))), s.folded(r.real)) == "" {
+			return 0, 0, false
+		}
 		if u, _, q, err := s.homeUsage(name); err == nil && q > 0 {
 			return u, max(q-u, 0), true
 		}
@@ -435,11 +449,19 @@ func propstat(b *bytes.Buffer, props, status string) {
 }
 
 // maxDavProps and maxDavPropName bound the properties a request names, and
-// each name with its namespace, in bytes: answers repeat them, for every
-// entry listed.
+// each name with its namespace, in bytes as answers write them: they repeat
+// them, for every entry listed.
 const maxDavProps, maxDavPropName = 64, 128
 
 var errTooManyProps = explain(fiber.ErrBadRequest, "Name up to 64 properties, each in up to 128 bytes with its namespace.")
+
+// maxDavAnswer bounds the answer to a PROPFIND, well above what listing a
+// folder of 80,000 entries with all their properties takes (some 750 bytes
+// each): long names asked for, or locks, repeated for each entry, could
+// make it far larger.
+var maxDavAnswer = 64 << 20
+
+var errDavAnswer = explain(fiber.ErrForbidden, "The answer would be over 64 MiB: ask for fewer properties, or for the folder alone (Depth: 0).")
 
 // davPropsFit reports whether the properties named in groups are within
 // maxDavProps and maxDavPropName.
@@ -447,7 +469,7 @@ func davPropsFit(groups ...[]xmlName) bool {
 	n := 0
 	for _, g := range groups {
 		for _, p := range g {
-			if n++; n > maxDavProps || len(p.XMLName.Space)+len(p.XMLName.Local) > maxDavPropName {
+			if n++; n > maxDavProps || len(xmlEscape(p.XMLName.Space))+len(p.XMLName.Local) > maxDavPropName {
 				return false
 			}
 		}
@@ -556,7 +578,6 @@ func (s *Server) davDelete(c fiber.Ctx, urlPath string) error {
 	if _, err := s.remove(c, dirPath, name, false); err != nil {
 		return err
 	}
-	s.dropLocks(urlPath)
 	return c.SendStatus(fiber.StatusNoContent)
 }
 
@@ -672,9 +693,6 @@ func (s *Server) davCopyMove(c fiber.Ctx, urlPath string, move bool) error {
 	if err != nil {
 		return err
 	}
-	if move {
-		s.dropLocks(urlPath)
-	}
 	if existing != nil {
 		s.dropLocks(dst)
 		return c.SendStatus(fiber.StatusNoContent)
@@ -698,7 +716,7 @@ func (s *Server) replacing(c fiber.Ctx, dst string, isDir bool, do func() error)
 		return err
 	}
 	defer dir.Close()
-	realPath := path.Join(realDir, name)
+	realPath := s.realEntry(dir, realDir, name)
 	if info.IsDir() != isDir {
 		return explain(fiber.ErrConflict, name+" changed meanwhile: try again.")
 	}
@@ -909,13 +927,13 @@ func davTime(v string) (time.Time, bool) {
 	return unixTime(v)
 }
 
-// davLock is an advisory WebDAV lock of the user user.
+// davLock is an advisory WebDAV lock of the user user, named username.
 type davLock struct {
-	token, path, owner string
-	user               int64
-	exclusive, deep    bool // deep: it covers what is in the folder too
-	timeout            time.Duration
-	expires            time.Time
+	token, path, owner, username string
+	user                         int64
+	exclusive, deep              bool // deep: Depth infinity, which only files get
+	timeout                      time.Duration
+	expires                      time.Time
 }
 
 const (
@@ -949,16 +967,17 @@ func (s *Server) davLock(c fiber.Ctx, urlPath string) error {
 	if err != nil {
 		return err
 	}
-	timeout, user := lockTimeout(c.Get("Timeout")), userOf(c).ID
+	u, timeout := userOf(c), lockTimeout(c.Get("Timeout"))
 	if len(bytes.TrimSpace(data)) == 0 {
-		return s.refreshLock(c, urlPath, user, timeout)
+		return s.refreshLock(c, urlPath, u.ID, timeout)
 	}
 	var req lockinfo
 	if err := xml.Unmarshal(data, &req); err != nil {
 		return fiber.ErrBadRequest
 	}
 	owner := strings.TrimSpace(cmp.Or(req.Owner.Href, req.Owner.Text))
-	if len(owner) > maxLockOwner {
+	// Measured as answers write it.
+	if len(xmlEscape(owner)) > maxLockOwner {
 		return explain(fiber.ErrBadRequest, "Name the owner of a lock in up to 1 KiB.")
 	}
 	create, replace, err := s.uploadRights(c, urlPath)
@@ -968,16 +987,24 @@ func (s *Server) davLock(c fiber.Ctx, urlPath string) error {
 	if !create && !replace {
 		return s.deny(c)
 	}
-	exists, isDir := false, false
-	if f, info, _, err := s.lookup(urlPath, s.visitorRules(c)); err == nil {
+	exists := false
+	if f, _, _, err := s.lookup(urlPath, s.visitorRules(c)); err == nil {
 		_ = f.Close()
-		exists, isDir = true, info.IsDir()
+		exists = true
 	}
+	// Only a file is locked with what is in it, which is nothing: a lock of
+	// all in a folder, or in one made later at a free name, would keep
+	// everyone from locking files there, even where its holder may not
+	// write. What is there is asked of the disk, as the visitor may not
+	// read it.
+	info, err := s.root.Lstat(rootName(urlPath))
+	deep := c.Get("Depth") != "0" && err == nil && info.Mode().IsRegular()
 	now := time.Now()
-	// A folder is locked alone: a lock of all in it would keep everyone
-	// from locking files there, even where its holder may not write.
-	l := &davLock{token: newLockToken(), path: urlPath, owner: owner, user: user, exclusive: req.Exclusive != nil,
-		deep: c.Get("Depth") != "0" && !isDir, timeout: timeout, expires: now.Add(timeout)}
+	l := &davLock{token: newLockToken(), path: urlPath, owner: owner, username: u.Username, user: u.ID,
+		exclusive: req.Exclusive != nil, deep: deep, timeout: timeout, expires: now.Add(timeout)}
+	if err := s.dropPowerless(c, l); err != nil {
+		return err
+	}
 	shown, err := s.addLock(l, now)
 	if errors.Is(err, errLockConflict) {
 		return davError(c, fiber.StatusLocked, "no-conflicting-lock")
@@ -989,8 +1016,7 @@ func (s *Server) davLock(c fiber.Ctx, urlPath string) error {
 		// A lock of a free name makes an empty file there (RFC 4918,
 		// section 7.3); macOS's files beside files are not kept.
 		if !appleDouble(path.Base(urlPath)) {
-			_, err := s.saveFile(c, urlPath, 0, time.Time{}, &requestBody{r: strings.NewReader("")}, false)
-			if err != nil && !errors.Is(err, fiber.ErrPreconditionFailed) {
+			if _, err := s.saveFile(c, urlPath, 0, time.Time{}, &requestBody{r: strings.NewReader("")}, false); err != nil {
 				s.removeLock(l.token)
 				return err
 			}
@@ -1013,6 +1039,9 @@ func (s *Server) addLock(l *davLock, now time.Time) (string, error) {
 			delete(s.davLocks, token)
 		case (other.exclusive || l.exclusive) && (covers(other, l.path) || covers(l, other.path)):
 			return "", errLockConflict
+		// One lock of a path each: listings show every lock.
+		case other.user == l.user && other.path == l.path:
+			return "", errLockConflict
 		case other.user == l.user:
 			mine++
 		}
@@ -1024,11 +1053,41 @@ func (s *Server) addLock(l *davLock, now time.Time) (string, error) {
 	return activeLock(l), nil
 }
 
-// refreshLock gives the lock named by the If header, which the user holds,
-// a new timeout.
-func (s *Server) refreshLock(c fiber.Ctx, urlPath string, user int64, timeout time.Duration) error {
+// dropPowerless ends the locks of others that would keep the lock l out
+// but whose holders may no longer change what they lock: a lock outlives
+// no rights it was taken with. Their rights take the database, so they
+// are looked at outside davMu.
+func (s *Server) dropPowerless(c fiber.Ctx, l *davLock) error {
 	s.davMu.Lock()
-	l := s.davLocks[ifToken(c.Get("If"))]
+	var others []davLock
+	for _, other := range s.davLocks {
+		if other.user != l.user && (other.exclusive || l.exclusive) && (covers(other, l.path) || covers(l, other.path)) {
+			others = append(others, *other)
+		}
+	}
+	s.davMu.Unlock()
+	for _, other := range others {
+		allow := s.rulesOf(c, &auth.User{ID: other.user, Username: other.username})
+		if create, replace, err := uploadRightsOf(allow, other.path); err != nil {
+			return err
+		} else if !create && !replace {
+			s.removeLock(other.token)
+		}
+	}
+	return nil
+}
+
+// refreshLock gives the lock named by the If header, which the user holds,
+// a new timeout, while they may still change what it locks; it ends
+// otherwise.
+func (s *Server) refreshLock(c fiber.Ctx, urlPath string, user int64, timeout time.Duration) error {
+	create, replace, err := s.uploadRights(c, urlPath)
+	if err != nil {
+		return err
+	}
+	token := ifToken(c.Get("If"))
+	s.davMu.Lock()
+	l := s.davLocks[token]
 	switch {
 	case l == nil || !covers(l, urlPath) || time.Now().After(l.expires):
 		s.davMu.Unlock()
@@ -1036,6 +1095,10 @@ func (s *Server) refreshLock(c fiber.Ctx, urlPath string, user int64, timeout ti
 	case l.user != user:
 		s.davMu.Unlock()
 		return fiber.ErrForbidden
+	case !create && !replace:
+		delete(s.davLocks, token)
+		s.davMu.Unlock()
+		return s.deny(c)
 	}
 	l.timeout, l.expires = timeout, time.Now().Add(timeout)
 	shown := activeLock(l)
@@ -1130,29 +1193,42 @@ func (s *Server) lockDiscoveries(res []davResource) {
 	}
 }
 
-// davUnlock ends a lock the visitor holds.
+// davUnlock ends a lock the visitor holds, or one of others on an entry
+// that the visitor may delete or overwrite, or any for a superadmin: a lock
+// would keep them from locking what is theirs to change otherwise.
 func (s *Server) davUnlock(c fiber.Ctx, urlPath string) error {
 	token := strings.Trim(strings.TrimSpace(c.Get("Lock-Token")), "<>")
 	s.davMu.Lock()
-	defer s.davMu.Unlock()
 	l := s.davLocks[token]
-	switch {
-	case l == nil || l.path != urlPath:
+	s.davMu.Unlock()
+	// A lock's path and user never change.
+	if l == nil || l.path != urlPath {
 		return davError(c, fiber.StatusConflict, "lock-token-matches-request-uri")
-	case l.user != userOf(c).ID:
-		return fiber.ErrForbidden
 	}
-	delete(s.davLocks, token)
+	if u := userOf(c); l.user != u.ID && !s.auth.IsSuperadmin(u.Username) {
+		mayDelete, err := s.mayEither(c, auth.ActDelete, urlPath)
+		if err != nil {
+			return err
+		}
+		mayOverwrite, err := s.mayEither(c, auth.ActOverwrite, urlPath)
+		if err != nil {
+			return err
+		}
+		if !mayDelete && !mayOverwrite {
+			return fiber.ErrForbidden
+		}
+	}
+	s.removeLock(token)
 	return c.SendStatus(fiber.StatusNoContent)
 }
 
-// dropLocks ends the locks on the entry at urlPath and what is in it, which
-// was moved or deleted.
-func (s *Server) dropLocks(urlPath string) {
+// dropLocks ends the locks on the entries at urlPaths and what is in them,
+// which were moved, deleted or replaced.
+func (s *Server) dropLocks(urlPaths ...string) {
 	s.davMu.Lock()
 	defer s.davMu.Unlock()
 	for token, l := range s.davLocks {
-		if within(l.path, urlPath) {
+		if slices.ContainsFunc(urlPaths, func(p string) bool { return within(l.path, p) }) {
 			delete(s.davLocks, token)
 		}
 	}

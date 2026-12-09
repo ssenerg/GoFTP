@@ -168,19 +168,35 @@ func TestTwoFactorSignIn(t *testing.T) {
 		t.Errorf("a code used again: %d", resp.StatusCode)
 	}
 
-	// New recovery codes, and turning it off, take the password.
-	resp, body = post(t, dora, twoFactorPath, "action=codes&password=wrong")
-	if resp.StatusCode != http.StatusForbidden {
+	// New recovery codes, and turning it off, take the password and a
+	// code, which a stolen session and password lack.
+	password := "&password=" + url.QueryEscape(testPassword("dora"))
+	resp, body = post(t, dora, twoFactorPath, "action=codes&password=wrong&code="+codes[3])
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "The password is wrong.") {
 		t.Errorf("new codes, wrong password: %d %s", resp.StatusCode, body)
 	}
-	resp, body = post(t, dora, twoFactorPath, "action=codes&password="+testPassword("dora"), html...)
-	if resp.StatusCode != http.StatusOK || len(recoveryShown.FindAllString(body, -1)) != 10 || !strings.Contains(body, "the old ones no longer work") {
-		t.Errorf("new codes: %d %s", resp.StatusCode, body)
+	resp, body = post(t, dora, twoFactorPath, "action=codes"+password, html...)
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "The code is wrong") || recoveryShown.MatchString(body) {
+		t.Errorf("new codes, no code: %d %s", resp.StatusCode, body)
 	}
-	if resp, _ := post(t, dora, twoFactorPath, "action=off&password=wrong"); resp.StatusCode != http.StatusForbidden {
+	if _, body := dora.do(t, "GET", twoFactorPath, html...); strings.Count(body, `name="code"`) != 2 {
+		t.Error("the forms ask no code")
+	}
+	resp, body = post(t, dora, twoFactorPath, "action=codes"+password+"&code="+codes[3], html...)
+	fresh := recoveryShown.FindAllStringSubmatch(body, -1)
+	if resp.StatusCode != http.StatusOK || len(fresh) != 10 || !strings.Contains(body, "the old ones no longer work") {
+		t.Fatalf("new codes: %d %s", resp.StatusCode, body)
+	}
+	if resp, _ := post(t, dora, twoFactorPath, "action=off&password=wrong&code="+fresh[0][1]); resp.StatusCode != http.StatusForbidden {
 		t.Errorf("off, wrong password: %d", resp.StatusCode)
 	}
-	resp, _ = post(t, dora, twoFactorPath, "action=off&password="+testPassword("dora"), html...)
+	if resp, _ := post(t, dora, twoFactorPath, "action=off"+password+"&code="+codes[4]); resp.StatusCode != http.StatusForbidden {
+		t.Errorf("off, an old code: %d", resp.StatusCode)
+	}
+	if n := len(f.logs.entries("change refused: wrong two-factor code")); n != 2 {
+		t.Errorf("%d wrong codes logged", n)
+	}
+	resp, _ = post(t, dora, twoFactorPath, "action=off"+password+"&code="+fresh[0][1], html...)
 	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != twoFactorPath+"?done=off" {
 		t.Errorf("off: %d %v", resp.StatusCode, resp.Header)
 	}
@@ -190,7 +206,7 @@ func TestTwoFactorSignIn(t *testing.T) {
 
 	// Superadmins turn it off for those who lost their app.
 	_, _, dora = setUpTwoFactor(t, dora, "dora")
-	resp, _ = post(t, f.as("superadmin"), usersPath, "action=two-factor-off&user=dora", html...)
+	resp, _ = post(t, f.as("superadmin"), usersPath, "action=two-factor-off&user=dora&"+superPassword(), html...)
 	if resp.StatusCode != http.StatusSeeOther || resp.Header.Get("Location") != usersPath+"?done=two-factor" {
 		t.Errorf("reset: %d %v", resp.StatusCode, resp.Header)
 	}
@@ -199,6 +215,58 @@ func TestTwoFactorSignIn(t *testing.T) {
 	}
 	if e := f.logs.entries("two-factor sign-in turned off"); len(e) != 1 || e[0]["target"] != "dora" {
 		t.Errorf("reset logged: %v", e)
+	}
+}
+
+// With two-factor sign-in, a passkey or an app password, which let in for
+// long, takes a code too: a phishing proxy has the password and a session,
+// not the next code.
+func TestTwoFactorGuardsLastingAccess(t *testing.T) {
+	ta := newTestAuth(t)
+	f := newFixtureWith(t, ta)
+	html := []string{"Accept", "text/html"}
+	for _, p := range []string{passkeysPath, syncPath} {
+		if _, body := f.as("user").do(t, "GET", p, html...); strings.Contains(body, `name="code"`) {
+			t.Errorf("%s asks a code without two-factor sign-in", p)
+		}
+	}
+	secret, codes, dora := setUpTwoFactor(t, f.signedIn(ta.addUser(t, "dora", "user")), "dora")
+	password := testPassword("dora")
+	for _, p := range []string{passkeysPath, syncPath} {
+		if _, body := dora.do(t, "GET", p, html...); !strings.Contains(body, `name="code"`) {
+			t.Errorf("%s asks no code", p)
+		}
+	}
+
+	create := "action=create&name=phone&password=" + url.QueryEscape(password)
+	resp, body := post(t, dora, syncPath, create, html...)
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "The code is wrong") || strings.Contains(body, "app-password") {
+		t.Errorf("an app password without a code: %d %s", resp.StatusCode, body)
+	}
+	if resp, body := post(t, dora, syncPath, create+"&code="+codes[0]); resp.StatusCode != http.StatusCreated {
+		t.Errorf("an app password with a code: %d %s", resp.StatusCode, body)
+	}
+
+	resp, body = postJSON(t, dora, passkeysPath, map[string]string{"action": "begin", "password": password}, nil)
+	if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "The code is wrong") {
+		t.Errorf("a passkey without a code: %d %s", resp.StatusCode, body)
+	}
+	var start ceremonyStart
+	resp, body = postJSON(t, dora, passkeysPath, map[string]string{"action": "begin", "password": password, "code": totpOf(t, secret, 1)}, &start)
+	if resp.StatusCode != http.StatusOK || start.Token == "" {
+		t.Errorf("a passkey with a code: %d %s", resp.StatusCode, body)
+	}
+
+	// A new password ends everything else, so it takes a code too.
+	if _, body := dora.do(t, "GET", passwordPath, html...); !strings.Contains(body, `name="code"`) {
+		t.Error("changing the password asks no code")
+	}
+	change := "current_password=" + url.QueryEscape(password) + "&new_password=a+brand+new+password&confirm_password=a+brand+new+password"
+	if resp, body := post(t, dora, passwordPath, change, html...); resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "The code is wrong") {
+		t.Errorf("a new password without a code: %d", resp.StatusCode)
+	}
+	if resp, _ := post(t, dora, passwordPath, change+"&code="+codes[1], html...); resp.StatusCode != http.StatusSeeOther {
+		t.Errorf("a new password with a code: %d", resp.StatusCode)
 	}
 }
 

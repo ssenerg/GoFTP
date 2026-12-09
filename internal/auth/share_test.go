@@ -145,8 +145,12 @@ func TestShares(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := svc.ChangePassword(ctx, sess.User, temp, "a long new password"); err != nil {
+		if _, err := svc.ChangePassword(ctx, sess.User, temp, "", "a long new password"); err != nil {
 			t.Fatal(err)
+		}
+		// A request under way when the password changed makes none.
+		if _, _, err := svc.CreateShare(ctx, sess.User, "/b/", true, auth.ShareOptions{TTL: time.Hour}); !errors.Is(err, auth.ErrNotFound) {
+			t.Errorf("a link made with the old password: %v", err)
 		}
 		if _, err := svc.ShareByToken(ctx, bens); err != nil {
 			t.Errorf("a password change ended a link: %v", err)

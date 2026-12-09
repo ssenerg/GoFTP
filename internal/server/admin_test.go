@@ -5,6 +5,7 @@ import (
 	"errors"
 	"html"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"testing"
@@ -56,12 +57,18 @@ func TestAdminAccess(t *testing.T) {
 
 var secretRe = regexp.MustCompile(`<code id="temp-password">([A-Z0-9]+)</code>`)
 
+// superPassword is the form field of the test superadmin's password, which
+// changing users takes.
+func superPassword() string {
+	return "password=" + url.QueryEscape(testPassword(userOfRole("superadmin")))
+}
+
 func TestAdminUsers(t *testing.T) {
 	ta := newTestAuth(t)
 	f := newFixtureWith(t, ta)
 	ctx := context.Background()
 	post := func(form string) (*http.Response, string) {
-		return f.as("superadmin").send(t, "POST", usersPath, strings.NewReader(form), "Content-Type", formType, "Accept", "text/html")
+		return f.as("superadmin").send(t, "POST", usersPath, strings.NewReader(form+"&"+superPassword()), "Content-Type", formType, "Accept", "text/html")
 	}
 
 	// A new user's temporary password is shown once, and works.
@@ -128,12 +135,87 @@ func TestAdminUsers(t *testing.T) {
 	}
 }
 
+// A stolen superadmin session alone changes no user: that takes the
+// superadmin's password.
+func TestAdminUsersTakePassword(t *testing.T) {
+	ta := newTestAuth(t)
+	f := newFixtureWith(t, ta)
+	ctx := context.Background()
+	ta.addUser(t, "dana", "user")
+	for _, form := range []string{"action=add&user=mole&role=superadmin", "action=password&user=dana", "action=two-factor-off&user=dana",
+		"action=role&user=dana&role=superadmin", "action=delete&user=dana"} {
+		for _, password := range []string{"", "&password=wrong"} {
+			resp, body := f.as("superadmin").send(t, "POST", usersPath, strings.NewReader(form+password), "Content-Type", formType, "Accept", "text/html")
+			if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "Your password is wrong.") {
+				t.Errorf("%s%s: %d", form, password, resp.StatusCode)
+			}
+		}
+	}
+	if _, err := ta.store.UserByName(ctx, "mole"); !errors.Is(err, auth.ErrNotFound) {
+		t.Error("a user was added")
+	}
+	if ta.svc.Role("dana") != "user" {
+		t.Error("the role was changed")
+	}
+	if _, err := ta.svc.Login(ctx, "dana", testPassword("dana")); err != nil {
+		t.Errorf("the password was reset: %v", err)
+	}
+	// Rules too: one could open everything to everyone.
+	for _, form := range []string{"action=add&subject=anonymous&path=/*&act=*", "action=remove&subject=superadmin&path=/*&act=*"} {
+		resp, body := f.as("superadmin").send(t, "POST", rulesPath, strings.NewReader(form), "Content-Type", formType, "Accept", "text/html")
+		if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "Your password is wrong.") {
+			t.Errorf("%s: %d", form, resp.StatusCode)
+		}
+	}
+	if resp, _ := f.as("").do(t, "GET", "/"); resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("a rule was added: %d", resp.StatusCode)
+	}
+	if n := len(f.logs.entries("admin change refused: wrong password")); n != 12 {
+		t.Errorf("%d refusals logged", n)
+	}
+	// Quotas need none.
+	if resp, _ := post(t, f.as("superadmin"), usersPath, "action=quota&user=dana&quota=1KiB"); resp.StatusCode != http.StatusSeeOther {
+		t.Errorf("quota: %d", resp.StatusCode)
+	}
+}
+
+// A superadmin with two-factor sign-in gives a code too: a phished password
+// and session must not make a superadmin.
+func TestAdminTakesCode(t *testing.T) {
+	ta := newTestAuth(t)
+	f := newFixtureWith(t, ta)
+	secret, codes, sam := setUpTwoFactor(t, f.signedIn(ta.addUser(t, "sam", "superadmin")), "sam")
+	html := []string{"Accept", "text/html"}
+	for _, p := range []string{usersPath, rulesPath} {
+		if _, body := sam.do(t, "GET", p, html...); !strings.Contains(body, `name="code"`) {
+			t.Errorf("%s asks no code", p)
+		}
+	}
+	if _, body := f.as("superadmin").do(t, "GET", usersPath, html...); strings.Contains(body, `name="code"`) {
+		t.Error("a code is asked without two-factor sign-in")
+	}
+	add := "action=add&user=mole&role=superadmin&password=" + url.QueryEscape(testPassword("sam"))
+	if resp, body := post(t, sam, usersPath, add, html...); resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "The code is wrong") {
+		t.Errorf("without a code: %d", resp.StatusCode)
+	}
+	if resp, _ := post(t, sam, usersPath, add+"&code="+totpOf(t, secret, 1), html...); resp.StatusCode != http.StatusOK {
+		t.Errorf("with a code: %d", resp.StatusCode)
+	}
+	rule := "action=add&subject=anonymous&path=/pub/*&act=read&password=" + url.QueryEscape(testPassword("sam"))
+	if resp, _ := post(t, sam, rulesPath, rule, html...); resp.StatusCode != http.StatusForbidden {
+		t.Errorf("a rule without a code: %d", resp.StatusCode)
+	}
+	if resp, _ := post(t, sam, rulesPath, rule+"&code="+codes[0], html...); resp.StatusCode != http.StatusSeeOther {
+		t.Errorf("a rule with a recovery code: %d", resp.StatusCode)
+	}
+}
+
 func TestAdminRules(t *testing.T) {
 	ta := newTestAuth(t)
 	f := newFixtureWith(t, ta)
 	f.write(t, "pub/a.txt", "a")
 	post := func(form string) (*http.Response, string) {
-		return f.as("superadmin").send(t, "POST", rulesPath, strings.NewReader(form), "Content-Type", formType, "Accept", "text/html")
+		return f.as("superadmin").send(t, "POST", rulesPath, strings.NewReader(form+"&"+superPassword()), "Content-Type", formType, "Accept", "text/html")
 	}
 	rule := "subject=anonymous&path=/pub/*&act=read"
 

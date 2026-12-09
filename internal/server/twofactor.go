@@ -116,8 +116,10 @@ func qrSVG(code *qr.Code, label string) template.HTML {
 //	                          answers with recovery codes, shown once; it
 //	                          signs out everywhere, so with a new session
 //	                          token too
-//	action=codes&password=PW  makes new recovery codes
-//	action=off&password=PW    turns it off
+//	action=codes&password=PW&code=CODE  makes new recovery codes
+//	action=off&password=PW&code=CODE    turns it off
+//
+// where CODE is one the app shows, or a recovery code.
 func (s *Server) twoFactorAction(c fiber.Ctx) error {
 	sess := sessionOf(c)
 	if sess == nil {
@@ -182,9 +184,12 @@ func (s *Server) twoFactorAction(c fiber.Ctx) error {
 	case "start":
 		secret, err = s.auth.StartTwoFactor(ctx, u, form["password"])
 	case "codes":
-		codes, err = s.auth.NewRecoveryCodes(ctx, u, form["password"])
+		codes, err = s.auth.NewRecoveryCodes(ctx, u, form["password"], form["code"])
 	default:
-		err = s.auth.DisableTwoFactor(ctx, u, form["password"])
+		err = s.auth.DisableTwoFactor(ctx, u, form["password"], form["code"])
+	}
+	if status, msg, ok := s.codeRefused(c, u, err); ok {
+		return fail(status, msg)
 	}
 	switch {
 	case errors.Is(err, auth.ErrInvalidCredentials):
@@ -266,7 +271,7 @@ func (s *Server) loginCode(c fiber.Ctx, form map[string]string, isJSON bool, nex
 	case errors.As(err, &refused):
 		s.log.Warn("login codes refused: too many wrong ones", zap.String("ip", c.IP()))
 		retryAfter(c, refused.Wait)
-		return fail(fiber.StatusTooManyRequests, tooManyCodes(refused.Wait), false)
+		return fail(fiber.StatusTooManyRequests, tooManyCodes(refused.Wait)+", or sign in with a passkey.", false)
 	case errors.Is(err, auth.ErrWrongCode):
 		s.log.Warn("login code wrong", zap.String("ip", c.IP()))
 		return fail(fiber.StatusUnauthorized, "Wrong code. Enter the one your app shows now, or a recovery code.", false)
@@ -292,7 +297,24 @@ func tooManyCodes(wait time.Duration) string {
 	if n != 1 {
 		unit += "s"
 	}
-	return fmt.Sprintf("Too many wrong codes: try again in %d %s, or sign in with a passkey.", n, unit)
+	return fmt.Sprintf("Too many wrong codes: try again in %d %s", n, unit)
+}
+
+// codeRefused says why a change that takes a two-factor code (see
+// auth.Service.NewRecoveryCodes) was refused for its code, if it was: the
+// code was wrong or missing, or came too soon after wrong ones.
+func (s *Server) codeRefused(c fiber.Ctx, u *auth.User, err error) (int, string, bool) {
+	var refused *auth.CodesRefused
+	switch {
+	case errors.As(err, &refused):
+		s.log.Warn("change refused: too many wrong two-factor codes", zap.String("ip", c.IP()), zap.String("user", u.Username))
+		retryAfter(c, refused.Wait)
+		return fiber.StatusTooManyRequests, tooManyCodes(refused.Wait) + ".", true
+	case errors.Is(err, auth.ErrWrongCode):
+		s.log.Warn("change refused: wrong two-factor code", zap.String("ip", c.IP()), zap.String("user", u.Username))
+		return fiber.StatusForbidden, "The code is wrong: enter the one your authenticator app shows now, or a recovery code.", true
+	}
+	return 0, "", false
 }
 
 // askCode answers a sign-in that needs a two-factor code, with challenge to

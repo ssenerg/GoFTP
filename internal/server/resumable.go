@@ -135,7 +135,7 @@ func (s *Server) createUpload(c fiber.Ctx, dirPath string, sh *auth.Share, overw
 		return err
 	}
 	defer dir.Close()
-	create, mayReplace, err := uploadRightsAtOf(allow, urlPath, path.Join(realDir, name))
+	create, mayReplace, err := uploadRightsAtOf(allow, urlPath, s.realEntry(dir, realDir, name))
 	if err != nil {
 		return err
 	} else if !create && !mayReplace {
@@ -239,6 +239,13 @@ func (s *Server) upload(c fiber.Ctx) (*auth.Upload, error) {
 	if up.UserID != uid {
 		return nil, fiber.ErrNotFound
 	}
+	// One through a link goes on only while the link works, and from where
+	// it may be used.
+	if up.ShareID != 0 {
+		if _, err := s.uploadAllow(c, up); err != nil {
+			return nil, err
+		}
+	}
 	return up, nil
 }
 
@@ -250,7 +257,19 @@ func (s *Server) headUpload(c fiber.Ctx) error {
 	}
 	info, err := s.root.Stat(rootName(path.Join(up.Dir, up.Temp)))
 	if err != nil {
-		// Gone with its folder, or removed: the upload cannot go on.
+		// Gone with its folder, or removed: the upload cannot go on. Unless
+		// it is being stored right now, which moves its temp file away:
+		// then it must keep its use of a link.
+		ctx, cancel := dbContext(c)
+		claimed, err := s.auth.ClaimUpload(ctx, up.ID, rand.Text(), claimLease)
+		cancel()
+		if err != nil {
+			return err
+		}
+		if !claimed {
+			c.Set(fiber.HeaderRetryAfter, "5")
+			return fiber.ErrLocked
+		}
 		s.dropUpload(up)
 		return fiber.ErrNotFound
 	}
@@ -300,22 +319,27 @@ func (s *Server) patchUpload(c fiber.Ctx) error {
 	}
 
 	writer := rand.Text()
-	ctx, cancel := dbContext(c)
-	claimed, err := s.auth.ClaimUpload(ctx, up.ID, writer, claimLease)
-	cancel()
-	if err != nil {
-		return err
+	// Releasing it keeps the upload for upload.resume_window: a PATCH that
+	// neither adds data nor completes it does not, or an upload could be
+	// kept for nothing.
+	if n > 0 || offset == up.Length {
+		ctx, cancel := dbContext(c)
+		claimed, err := s.auth.ClaimUpload(ctx, up.ID, writer, claimLease)
+		cancel()
+		if err != nil {
+			return err
+		}
+		if !claimed {
+			// An earlier request still writes it, such as one whose client
+			// went away: it times out soon.
+			c.Set(fiber.HeaderRetryAfter, "5")
+			return fiber.ErrLocked
+		}
+		// Once the upload is stored or dropped, there is nothing to release.
+		defer s.releaseUpload(up, writer)
 	}
-	if !claimed {
-		// An earlier request still writes it, such as one whose client
-		// went away: it times out soon.
-		c.Set(fiber.HeaderRetryAfter, "5")
-		return fiber.ErrLocked
-	}
-	// Once the upload is stored or dropped, there is nothing to release.
-	defer s.releaseUpload(up, writer)
 
-	dir, realDir, err := s.uploadDir(up.Dir)
+	dir, _, err := s.uploadDir(up.Dir)
 	if errors.Is(err, fiber.ErrNotFound) {
 		s.dropUpload(up)
 	}
@@ -344,6 +368,12 @@ func (s *Server) patchUpload(c fiber.Ctx) error {
 	var written int64
 	credit := int64(0)
 	if up.Replace {
+		// shortcut: the file it replaces makes room for every part, so a
+		// home holds up to that file's size over its quota while such an
+		// upload is unfinished (at most upload.resume_window after its last
+		// data); crediting only the completing part broke uploads in parts
+		// and was passed by declaring that part and stopping early. Truncate
+		// a credited part that ends short if that matters.
 		credit = sizeOf(dir, up.Name)
 	}
 	w, err := s.writeGuard(dir, f, credit)
@@ -376,7 +406,24 @@ func (s *Server) patchUpload(c fiber.Ctx) error {
 		return c.SendStatus(fiber.StatusNoContent)
 	}
 
-	create, replace, err := uploadRightsAtOf(allow, urlPath, path.Join(realDir, up.Name))
+	// Kept only for a session that still works: the data may have come
+	// for hours.
+	if err := s.recheckSession(c); err != nil {
+		return err
+	}
+	// Checked where the folder is now: it may have gone elsewhere since the
+	// data began to arrive.
+	realDir, err := s.dirNow(dir, rootName(up.Dir))
+	if errors.Is(err, fiber.ErrNotFound) {
+		// The folder may be set aside only while it is replaced (WebDAV),
+		// so what arrived stays: an empty PATCH stores it later, or it
+		// expires.
+		return explain(fiber.ErrConflict, "Its folder is being changed: send the last part again in a moment.")
+	}
+	if err != nil {
+		return err
+	}
+	create, replace, err := uploadRightsAtOf(allow, urlPath, s.realEntry(dir, realDir, up.Name))
 	if err != nil {
 		return err
 	}

@@ -320,3 +320,48 @@ func TestHomeTrashNotShared(t *testing.T) {
 	expectStatus(t, respOf(trashForm(t, erin, "action=restore&id="+theirs)), http.StatusCreated)
 	expectStatus(t, respOf(trashForm(t, dora, "action=restore&id="+before)), http.StatusCreated)
 }
+
+// What a home has in the trash is counted as it comes and goes: counting
+// the home again does not walk the whole trash.
+func TestHomeTrashCounted(t *testing.T) {
+	ta := newTestAuth(t)
+	f := newFixtureWith(t, ta, withHomes, withTrash)
+	dora := f.signedIn(ta.addUser(t, "dora", "user"))
+	f.write(t, "home/dora/a.txt", "1234")
+	f.write(t, "home/dora/b/c.txt", "123456")
+	trashed := func() int64 {
+		t.Helper()
+		_, n, _, err := f.srv.homeUsage("dora")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+	trashed()
+	resp, _ := dora.do(t, "DELETE", "/home/dora/a.txt")
+	id := resp.Header.Get(trashIDsHeader)
+	resp, _ = dora.do(t, "DELETE", "/home/dora/b")
+	if n := trashed(); n != 4+6+folderBytes {
+		t.Errorf("after deleting: %d", n)
+	}
+	expectStatus(t, respOf(trashForm(t, dora, "action=restore&id="+id)), http.StatusCreated)
+	expectStatus(t, respOf(trashForm(t, dora, "action=purge&id="+resp.Header.Get(trashIDsHeader))), http.StatusNoContent)
+	if n := trashed(); n != 0 {
+		t.Errorf("after restoring and purging: %d", n)
+	}
+
+	// Gone behind goftp's back, it still counts until the trash is walked
+	// again, as it is when it is emptied of old entries.
+	resp, _ = dora.do(t, "DELETE", "/home/dora/a.txt")
+	if err := os.RemoveAll(filepath.Join(f.dir, trashDir, resp.Header.Get(trashIDsHeader))); err != nil {
+		t.Fatal(err)
+	}
+	f.srv.recount("dora")
+	if n := trashed(); n != 4 {
+		t.Errorf("counted again: %d", n)
+	}
+	f.srv.expireTrash(time.Now().Add(-time.Hour))
+	if n := trashed(); n != 0 {
+		t.Errorf("walked again: %d", n)
+	}
+}

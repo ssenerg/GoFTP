@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 	"go.uber.org/zap"
@@ -33,6 +34,7 @@ type adminPage struct {
 	Homes    string  // the folder of homes, whose rules are built in
 	Quota    string  // how much a home may hold by default, e.g. "10GiB"; "" for no limit
 	NoTrash  bool    // deleting is for good
+	Code     bool    // changes take the superadmin's two-factor code too
 }
 
 type adminUser struct {
@@ -109,13 +111,19 @@ func (s *Server) rulesPage(c fiber.Ctx) error {
 // usersAction adds users, gives them new temporary passwords, changes their
 // roles, turns two-factor sign-in off for those who lost their app, and
 // deletes them. Superadmins cannot change their own account here,
-// so they cannot lock themselves out.
+// so they cannot lock themselves out. All but quotas take the superadmin's
+// proof too (see adminProof): a stolen session alone must not make a
+// superadmin, or take another's account over.
 func (s *Server) usersAction(c fiber.Ctx) error {
 	if ok, err := s.superadmin(c); !ok {
 		return err
 	}
 	form, _, err := s.readForm(c)
 	if err != nil {
+		return err
+	}
+	// Again, as the role may have changed while the form came.
+	if ok, err := s.superadmin(c); !ok {
 		return err
 	}
 	me := userOf(c).Username
@@ -126,6 +134,13 @@ func (s *Server) usersAction(c fiber.Ctx) error {
 	}
 	ctx, cancel := dbContext(c)
 	defer cancel()
+
+	switch form["action"] {
+	case "add", "password", "two-factor-off", "role", "delete":
+		if ok, err := s.adminProof(c, form, name, fail); !ok {
+			return err
+		}
+	}
 
 	switch form["action"] {
 	case "add":
@@ -199,8 +214,15 @@ func (s *Server) rulesAction(c fiber.Ctx) error {
 	if err != nil {
 		return err
 	}
+	if ok, err := s.superadmin(c); !ok {
+		return err
+	}
 	sub, obj, act := strings.TrimSpace(form["subject"]), strings.TrimSpace(form["path"]), form["act"]
 	fail := func(status int, msg string) error { return s.renderAdmin(c, status, "rules", "", msg, nil) }
+	// A rule can open everything to everyone, or let a deny go.
+	if ok, err := s.adminProof(c, form, sub, fail); !ok {
+		return err
+	}
 	switch form["action"] {
 	case "add":
 		// A denial is chosen, or written as in a .gitignore.
@@ -212,6 +234,9 @@ func (s *Server) rulesAction(c fiber.Ctx) error {
 		case "allow", "":
 		default:
 			return fiber.ErrBadRequest
+		}
+		if err := s.checkRulePath(obj); err != nil {
+			return fail(fiber.StatusBadRequest, err.Error()+".")
 		}
 		ok, err := s.auth.AddPolicy(sub, obj, act)
 		switch {
@@ -258,12 +283,46 @@ func (s *Server) logAdmin(c fiber.Ctx, msg string, fields ...zap.Field) {
 	s.log.Info(msg, append([]zap.Field{zap.String("ip", c.IP()), zap.String("by", visitor(c))}, fields...)...)
 }
 
+// adminProof checks the acting superadmin's password and, with two-factor
+// sign-in on, a current code (form fields "password" and "code"), as
+// target is changed: neither a stolen session nor a phished password with
+// it may give lasting access. Unless ok, it has answered.
+func (s *Server) adminProof(c fiber.Ctx, form map[string]string, target string, fail func(int, string) error) (bool, error) {
+	me := userOf(c)
+	check, wait := s.checkPassword(c, me.Username)
+	if wait > 0 {
+		retryAfter(c, wait)
+		return false, fail(fiber.StatusTooManyRequests, tooMany)
+	}
+	ctx, cancel := dbContext(c)
+	defer cancel()
+	err := s.auth.CheckPasswordAndCode(ctx, me, form["password"], form["code"])
+	if status, msg, ok := s.codeRefused(c, me, err); ok {
+		return false, fail(status, msg)
+	}
+	switch {
+	case errors.Is(err, auth.ErrInvalidCredentials):
+		s.log.Warn("admin change refused: wrong password", zap.String("ip", c.IP()), zap.String("by", me.Username),
+			zap.String("action", form["action"]), zap.String("target", target))
+		return false, fail(fiber.StatusForbidden, "Your password is wrong.")
+	case errors.Is(err, auth.ErrBusy):
+		check.refund()
+		retryAfter(c, time.Second)
+		return false, fail(fiber.StatusServiceUnavailable, busy)
+	case err != nil:
+		check.refund()
+		return false, err
+	}
+	check.succeeded()
+	return true, nil
+}
+
 func (s *Server) renderAdmin(c fiber.Ctx, status int, tab, notice, failure string, shown *secret) error {
 	data := adminPage{
 		page: s.page(c, "Administration"), Tab: tab, Roles: auth.Roles, Homes: s.cfg.Homes.Path,
 		NoTrash: s.cfg.Trash.Keep == 0, Quota: quotaText(int64(s.cfg.Homes.Quota)),
 		Actions: append(slices.Clone(auth.Actions), "*"),
-		Notice:  notice, Error: failure, Secret: shown,
+		Notice:  notice, Error: failure, Secret: shown, Code: userOf(c).TwoFactor,
 	}
 	ctx, cancel := dbContext(c)
 	defer cancel()

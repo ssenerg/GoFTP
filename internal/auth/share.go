@@ -44,7 +44,9 @@ type ShareOptions struct {
 }
 
 // CreateShare creates a link to the file or folder at path for u, and
-// returns its token. Upload links lead to folders.
+// returns its token. Upload links lead to folders. ErrNotFound if u was
+// deleted or changed password since u was read: a new password ends what
+// the old one made, a request under way included.
 func (s *Service) CreateShare(ctx context.Context, u *User, path string, isDir bool, opts ShareOptions) (string, *Share, error) {
 	if opts.Upload && !isDir {
 		return "", nil, fmt.Errorf("%w: upload links lead to folders", ErrInvalid)
@@ -74,7 +76,7 @@ func (s *Service) CreateShare(ctx context.Context, u *User, path string, isDir b
 		sh.PasswordHash = hash
 	}
 	token := newToken()
-	if err := s.store.CreateShare(ctx, tokenHash(token), sh); err != nil {
+	if err := s.store.CreateShare(ctx, tokenHash(token), sh, u.PasswordHash); err != nil {
 		return "", nil, err
 	}
 	return token, sh, nil
