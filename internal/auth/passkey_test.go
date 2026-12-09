@@ -16,11 +16,11 @@ var (
 )
 
 // makePasskey makes a passkey for u named name on a new authenticator,
-// which it returns with the passkey's key.
-func makePasskey(t *testing.T, svc *auth.Service, u *auth.User, password, name string) (virtualwebauthn.Authenticator, virtualwebauthn.Credential, *auth.Passkey) {
+// which it returns with the passkey's key; code is for two-factor sign-in.
+func makePasskey(t *testing.T, svc *auth.Service, u *auth.User, password, code, name string) (virtualwebauthn.Authenticator, virtualwebauthn.Credential, *auth.Passkey) {
 	t.Helper()
 	ctx := context.Background()
-	options, token, err := svc.BeginPasskey(ctx, u, password, site)
+	options, token, err := svc.BeginPasskey(ctx, u, password, code, site)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,10 +64,10 @@ func TestPasskeys(t *testing.T) {
 		}
 		dora, erin := userNamed(t, svc, "dora"), userNamed(t, svc, "erin")
 
-		if _, _, err := svc.BeginPasskey(ctx, dora, "wrong password", site); !errors.Is(err, auth.ErrInvalidCredentials) {
+		if _, _, err := svc.BeginPasskey(ctx, dora, "wrong password", "", site); !errors.Is(err, auth.ErrInvalidCredentials) {
 			t.Errorf("wrong password: %v", err)
 		}
-		_, token, err := svc.BeginPasskey(ctx, dora, password, site)
+		_, token, err := svc.BeginPasskey(ctx, dora, password, "", site)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -83,12 +83,12 @@ func TestPasskeys(t *testing.T) {
 			t.Errorf("finished twice: %v", err)
 		}
 
-		a, cred, pk := makePasskey(t, svc, dora, password, " laptop ")
+		a, cred, pk := makePasskey(t, svc, dora, password, "", " laptop ")
 		if pk.ID == 0 || pk.Name != "laptop" || pk.UserID != dora.ID || len(pk.CredentialID) == 0 {
 			t.Errorf("passkey %+v", pk)
 		}
 		// An authenticator with one of dora's passkeys makes no other.
-		options, _, err := svc.BeginPasskey(ctx, dora, password, site)
+		options, _, err := svc.BeginPasskey(ctx, dora, password, "", site)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -126,14 +126,20 @@ func TestPasskeys(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, _, err := svc.ConfirmTwoFactor(ctx, dora, codeOf(t, secret, 0)); err != nil {
+		codes, _, err := svc.ConfirmTwoFactor(ctx, dora, codeOf(t, secret, 0))
+		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := signInWith(t, svc, a, cred, siteRP); err != nil {
-			t.Errorf("with two-factor sign-in on: %v", err)
+		byKey, err := signInWith(t, svc, a, cred, siteRP)
+		if err != nil {
+			t.Fatalf("with two-factor sign-in on: %v", err)
+		}
+		byPassword, err := svc.LoginWithCode(ctx, "dora", password, codes[0])
+		if err != nil {
+			t.Fatal(err)
 		}
 
-		// Deleted, it signs nobody in.
+		// Deleted, it signs nobody in, and signs out where it signed in.
 		if err := svc.DeletePasskey(ctx, erin, pk.ID); !errors.Is(err, auth.ErrNotFound) {
 			t.Errorf("deleted by someone else: %v", err)
 		}
@@ -143,9 +149,15 @@ func TestPasskeys(t *testing.T) {
 		if _, err := signInWith(t, svc, a, cred, siteRP); !errors.Is(err, auth.ErrPasskeyRefused) {
 			t.Errorf("a deleted passkey: %v", err)
 		}
+		if _, err := svc.Authenticate(ctx, byKey.Token); !errors.Is(err, auth.ErrNotFound) {
+			t.Errorf("its session: %v", err)
+		}
+		if _, err := svc.Authenticate(ctx, byPassword.Token); err != nil {
+			t.Errorf("a session of the password: %v", err)
+		}
 
 		// A new temporary password ends them, as one does after a break-in.
-		a, cred, _ = makePasskey(t, svc, dora, password, "phone")
+		a, cred, _ = makePasskey(t, svc, dora, password, codeOf(t, secret, 1), "phone")
 		if _, err := svc.ResetPassword(ctx, "dora"); err != nil {
 			t.Fatal(err)
 		}
@@ -167,9 +179,9 @@ func TestPasskeyLimit(t *testing.T) {
 		}
 		dora := userNamed(t, svc, "dora")
 		for range auth.MaxPasskeys {
-			makePasskey(t, svc, dora, password, "key")
+			makePasskey(t, svc, dora, password, "", "key")
 		}
-		if _, _, err := svc.BeginPasskey(ctx, dora, password, site); !errors.Is(err, auth.ErrTooMany) {
+		if _, _, err := svc.BeginPasskey(ctx, dora, password, "", site); !errors.Is(err, auth.ErrTooMany) {
 			t.Errorf("one too many: %v", err)
 		}
 	})

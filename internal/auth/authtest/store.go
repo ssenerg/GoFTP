@@ -51,6 +51,7 @@ type upload struct {
 
 type session struct {
 	userID  int64
+	passkey int64 // that signed it in, if any
 	expires time.Time
 	info    auth.SessionInfo
 }
@@ -215,6 +216,11 @@ func (s *Store) DeletePasskey(_ context.Context, userID, id int64) error {
 		return auth.ErrNotFound
 	}
 	delete(s.passkeys, id)
+	for k, v := range s.sessions {
+		if v.passkey == id {
+			delete(s.sessions, k)
+		}
+	}
 	return nil
 }
 
@@ -251,14 +257,14 @@ func (s *Store) SetTwoFactorPending(_ context.Context, userID int64, secret []by
 	return err
 }
 
-func (s *Store) EnableTwoFactor(_ context.Context, userID int64, secret []byte, step int64, hashes [][]byte) error {
+func (s *Store) EnableTwoFactor(_ context.Context, userID int64, passwordHash string, secret []byte, step int64, hashes [][]byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	tf, err := s.factor(userID)
 	if err != nil {
 		return err
 	}
-	if tf.secret != nil || !bytes.Equal(tf.pending, secret) {
+	if tf.secret != nil || !bytes.Equal(tf.pending, secret) || s.users[userID].PasswordHash != passwordHash {
 		return auth.ErrNotFound
 	}
 	tf.secret, tf.pending, tf.step = secret, nil, step
@@ -357,9 +363,12 @@ func (s *Store) DeleteUser(_ context.Context, userID int64) error {
 	return nil
 }
 
-func (s *Store) ShareFolder(_ context.Context, fs *auth.FolderShare) error {
+func (s *Store) ShareFolder(_ context.Context, fs *auth.FolderShare, passwordHash string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if u, ok := s.users[fs.OwnerID]; !ok || u.PasswordHash != passwordHash {
+		return auth.ErrNotFound
+	}
 	n := 0
 	for _, other := range s.folders {
 		if other.Path == fs.Path && other.UserID == fs.UserID {
@@ -519,15 +528,18 @@ func (s *Store) AppPasswordUser(_ context.Context, username string, tokenHash []
 	return &c, nil
 }
 
-func (s *Store) CreateSession(_ context.Context, tokenHash []byte, u *auth.User, expires time.Time, from auth.Client) error {
+func (s *Store) CreateSession(_ context.Context, tokenHash []byte, u *auth.User, expires time.Time, from auth.Client, passkeyID int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if cur, ok := s.users[u.ID]; !ok || cur.PasswordHash != u.PasswordHash {
 		return auth.ErrNotFound
 	}
+	if _, ok := s.passkeys[passkeyID]; passkeyID != 0 && !ok {
+		return auth.ErrNotFound
+	}
 	s.nextID++
 	now := time.Now()
-	s.sessions[string(tokenHash)] = session{userID: u.ID, expires: expires,
+	s.sessions[string(tokenHash)] = session{userID: u.ID, passkey: passkeyID, expires: expires,
 		info: auth.SessionInfo{ID: s.nextID, Agent: from.Agent, IP: from.IP, CreatedAt: now, LastSeenAt: now}}
 	return nil
 }
@@ -726,10 +738,10 @@ func (s *Store) DeleteExpiredSessions(context.Context) error {
 	return nil
 }
 
-func (s *Store) CreateShare(_ context.Context, tokenHash []byte, sh *auth.Share) error {
+func (s *Store) CreateShare(_ context.Context, tokenHash []byte, sh *auth.Share, passwordHash string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, ok := s.users[sh.CreatedBy]; !ok {
+	if u, ok := s.users[sh.CreatedBy]; !ok || u.PasswordHash != passwordHash {
 		return auth.ErrNotFound
 	}
 	n := 0

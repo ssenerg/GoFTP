@@ -149,9 +149,11 @@ func (s *Service) checkLogin(ctx context.Context, username, password string) (*U
 	return u, nil
 }
 
-func (s *Service) newSession(ctx context.Context, u *User) (*Session, error) {
+// newSession starts a session for u; one that the passkey passkeyID
+// (unless 0) signed in ends with it.
+func (s *Service) newSession(ctx context.Context, u *User, passkeyID int64) (*Session, error) {
 	sess := &Session{Token: newToken(), Expires: time.Now().Add(s.ttl), User: u}
-	if err := s.store.CreateSession(ctx, tokenHash(sess.Token), u, sess.Expires, clientOf(ctx)); err != nil {
+	if err := s.store.CreateSession(ctx, tokenHash(sess.Token), u, sess.Expires, clientOf(ctx), passkeyID); err != nil {
 		return nil, err
 	}
 	return sess, nil
@@ -211,7 +213,7 @@ func (s *Service) ChangePassword(ctx context.Context, u *User, current, next str
 	}
 	changed := *u
 	changed.PasswordHash, changed.MustChangePassword = hash, false
-	return s.newSession(ctx, &changed)
+	return s.newSession(ctx, &changed, 0)
 }
 
 // Allowed reports whether u (nil for anonymous) may perform act on obj.

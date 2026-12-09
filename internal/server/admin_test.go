@@ -5,6 +5,7 @@ import (
 	"errors"
 	"html"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 	"testing"
@@ -56,12 +57,18 @@ func TestAdminAccess(t *testing.T) {
 
 var secretRe = regexp.MustCompile(`<code id="temp-password">([A-Z0-9]+)</code>`)
 
+// superPassword is the form field of the test superadmin's password, which
+// changing users takes.
+func superPassword() string {
+	return "password=" + url.QueryEscape(testPassword(userOfRole("superadmin")))
+}
+
 func TestAdminUsers(t *testing.T) {
 	ta := newTestAuth(t)
 	f := newFixtureWith(t, ta)
 	ctx := context.Background()
 	post := func(form string) (*http.Response, string) {
-		return f.as("superadmin").send(t, "POST", usersPath, strings.NewReader(form), "Content-Type", formType, "Accept", "text/html")
+		return f.as("superadmin").send(t, "POST", usersPath, strings.NewReader(form+"&"+superPassword()), "Content-Type", formType, "Accept", "text/html")
 	}
 
 	// A new user's temporary password is shown once, and works.
@@ -125,6 +132,40 @@ func TestAdminUsers(t *testing.T) {
 		if n := len(f.logs.entries(msg)); n != want {
 			t.Errorf("%d %q entries", n, msg)
 		}
+	}
+}
+
+// A stolen superadmin session alone changes no user: that takes the
+// superadmin's password.
+func TestAdminUsersTakePassword(t *testing.T) {
+	ta := newTestAuth(t)
+	f := newFixtureWith(t, ta)
+	ctx := context.Background()
+	ta.addUser(t, "dana", "user")
+	for _, form := range []string{"action=add&user=mole&role=superadmin", "action=password&user=dana", "action=two-factor-off&user=dana",
+		"action=role&user=dana&role=superadmin", "action=delete&user=dana"} {
+		for _, password := range []string{"", "&password=wrong"} {
+			resp, body := f.as("superadmin").send(t, "POST", usersPath, strings.NewReader(form+password), "Content-Type", formType, "Accept", "text/html")
+			if resp.StatusCode != http.StatusForbidden || !strings.Contains(body, "Your password is wrong.") {
+				t.Errorf("%s%s: %d", form, password, resp.StatusCode)
+			}
+		}
+	}
+	if _, err := ta.store.UserByName(ctx, "mole"); !errors.Is(err, auth.ErrNotFound) {
+		t.Error("a user was added")
+	}
+	if ta.svc.Role("dana") != "user" {
+		t.Error("the role was changed")
+	}
+	if _, err := ta.svc.Login(ctx, "dana", testPassword("dana")); err != nil {
+		t.Errorf("the password was reset: %v", err)
+	}
+	if n := len(f.logs.entries("user change refused: wrong password")); n != 10 {
+		t.Errorf("%d refusals logged", n)
+	}
+	// Quotas need none.
+	if resp, _ := post(t, f.as("superadmin"), usersPath, "action=quota&user=dana&quota=1KiB"); resp.StatusCode != http.StatusSeeOther {
+		t.Errorf("quota: %d", resp.StatusCode)
 	}
 }
 

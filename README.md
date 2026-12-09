@@ -69,7 +69,11 @@ let goftp serve HTTPS itself with `GOFTP_TLS_DIR`, `GOFTP_TLS_CERT` and
 
 Superadmins manage users and access rules in the browser, under **Users and
 rules** in their account menu (`/.admin/`). Adding a user or resetting a
-password shows a temporary password once, for you to pass on. The page
+password shows a temporary password once, for you to pass on. Changing
+users there (adding one, a new password, turning two-factor sign-in off, a
+role, deleting one; all but home quotas) takes the superadmin's own
+password too, in the form field `password` for scripts, so that a stolen
+session alone cannot make a superadmin or take an account over. The page
 leaves the signed-in superadmin's own account alone, so nobody locks
 themselves out there; another superadmin or the command line can change it.
 
@@ -99,14 +103,16 @@ all their other sessions.
 Users can sign in without their password, with a passkey: a key that their
 phone, computer or security key keeps and unlocks with a fingerprint, their
 face or a PIN. They add one under **Passkeys** in their account menu,
-confirming with their password, on each device (up to 10), and then pick
+confirming with their password (and, with two-factor sign-in, a code), on
+each device (up to 10), and then pick
 **Sign in with a passkey** on the sign-in page, or the passkey the browser
 offers under the username. A passkey works only on the site it was made on,
 by host name (as a proxy passes the `Host` header on), so a page made to
 look like it cannot use it. It is a second factor in itself: two-factor
-sign-in asks no code after one. A new temporary password (`goftp user
-passwd`, or **Users**) deletes the user's passkeys too, as after a break-in;
-changing one's own password keeps them. Browsers need a secure page for
+sign-in asks no code after one. Deleting a passkey signs out the sessions
+it signed in. A new temporary password (`goftp user passwd`, or **Users**)
+deletes the user's passkeys too, as after a break-in; changing one's own
+password keeps them. Browsers need a secure page for
 passkeys: HTTPS, or `http://localhost`.
 
 ### Two-factor sign-in
@@ -116,11 +122,14 @@ their password, under **Two-factor sign-in** in their account menu: they
 scan a QR code (or type its key) into the app, and give the code it shows
 to turn it on. That signs them out everywhere else, and shows 10 recovery
 codes once, each of which works once instead of a code, for a lost phone;
-new ones replace them, given the password. Codes are TOTP (RFC 6238: 6
+new ones replace them, given the password and a code. Codes are TOTP (RFC 6238: 6
 digits, 30 seconds, SHA-1, as apps expect), accepted 30 seconds early or
-late, and none works twice. Setting it up and turning it off take the
-password too, so that a stolen session cannot lock its user out; a setup
-not finished within 15 minutes has to start again. Wrong
+late, and none works twice. Setting it up takes the password too, so that
+a stolen session cannot lock its user out, and turning it off, new recovery
+codes, a passkey or an app password take the password and a code, so that
+a phishing page that got the password and a session cannot make itself a
+way in that lasts; a setup not finished within 15 minutes has to start
+again. Wrong
 codes count against the client's sign-in budget, and against the user's
 wherever they come from: after 5 in a row, the next waits a minute, then
 twice as long after each wrong one, up to a day, until one is right. A
@@ -128,7 +137,7 @@ sign-in waits for its code 5 minutes, 5 tries at most. For someone who lost
 both, a superadmin turns it off under **Users** (marked *two-factor*), or
 with `goftp user two-factor-off NAME`. App passwords still sign apps in
 over WebDAV without a code: they are made by a user already signed in,
-with their password, for one app each, and are revoked alone.
+with their password and a code, for one app each, and are revoked alone.
 
 | Role         | May                                                                                     |
 |--------------|-----------------------------------------------------------------------------------------|
@@ -185,7 +194,9 @@ rules for `anonymous` allow, since anyone may sign out.
 the browser or app and system of each session (e.g. *Firefox on macOS*),
 the address it was last used from, and when (noted at most once a minute).
 A device they do not know can be signed out there, or all but the one in
-hand at once; then they should change their password.
+hand at once; then they should change their password, which revokes their
+app passwords, and delete the passkeys they did not add, under
+**Passkeys**.
 
 ## Personal folders
 
@@ -302,7 +313,8 @@ password. Scripts turn it on with `action=start` and `password` (which
 answers with the `secret` and `otpauth://` `uri` for the app) and then
 `action=confirm`
 with `code` (answering with the `recovery_codes` and a new `token`), and
-off with `action=off` and `password`, all on `POST /.auth/two-factor`.
+off with `action=off`, `password` and `code`, all on `POST
+/.auth/two-factor`.
 
 A temporary password is changed with `POST /.auth/password`
 (`{"current_password":"...","new_password":"..."}`), which returns a new
@@ -573,8 +585,9 @@ address (your home, if you have one) and makes app passwords.
 
 Apps sign in with your username and an **app password**, never your own
 password: make one for each app or device, so that you can revoke one
-without the others. Making one takes your password, so that a stolen
-session cannot become an app password. It is shown once (only a hash is stored), may be typed
+without the others. Making one takes your password (and, with two-factor
+sign-in, a code: add `-d code=...`), so that a stolen session cannot become
+an app password. It is shown once (only a hash is stored), may be typed
 without its dashes, and stops working when revoked, when you change your
 password, or when you are given a new temporary one. Each user may have
 20. Scripts:
@@ -649,7 +662,11 @@ Wrong app passwords count against the client's sign-in budget
   are, as codes are made from them: whoever reads the database can make
   codes, but still needs the password.
 - Failed sign-ins (and wrong current passwords) are rate limited per client
-  (`limiter.*`), and each user can sign in at most 30 times a minute.
+  (`limiter.*`), and each user can sign in at most 30 times a minute. An
+  IPv6 client is its /64; its /56 and /48 together may fail 4 and 8 times
+  as often, as whoever has one has many /64s. Past 50 times a client's
+  budget of failures from all clients in a window, clients that failed in
+  it wait for the next one, while those that have not still sign in.
   Behind a reverse proxy, set `server.proxy_header` (`X-Forwarded-For`)
   and `server.trusted_proxies`, otherwise every client shares the proxy's
   budget and the server cannot tell that requests arrived over HTTPS;

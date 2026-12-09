@@ -172,11 +172,15 @@ func TestTwoFactor(t *testing.T) {
 			t.Errorf("a minute later: %v", err)
 		}
 
-		// New recovery codes, and turning it off, take the password.
-		if _, err := svc.NewRecoveryCodes(ctx, dora, "wrong password"); !errors.Is(err, auth.ErrInvalidCredentials) {
+		// New recovery codes, and turning it off, take the password and a
+		// code.
+		if _, err := svc.NewRecoveryCodes(ctx, dora, "wrong password", codes[4]); !errors.Is(err, auth.ErrInvalidCredentials) || errors.Is(err, auth.ErrWrongCode) {
 			t.Errorf("new codes, wrong password: %v", err)
 		}
-		fresh, err := svc.NewRecoveryCodes(ctx, dora, password)
+		if _, err := svc.NewRecoveryCodes(ctx, dora, password, ""); !errors.Is(err, auth.ErrWrongCode) {
+			t.Errorf("new codes, no code: %v", err)
+		}
+		fresh, err := svc.NewRecoveryCodes(ctx, dora, password, codes[4])
 		if err != nil || len(fresh) != 10 {
 			t.Fatalf("new codes: %v, %v", fresh, err)
 		}
@@ -186,10 +190,13 @@ func TestTwoFactor(t *testing.T) {
 		if _, err := svc.LoginWithCode(ctx, "dora", password, fresh[0]); err != nil {
 			t.Errorf("a new recovery code: %v", err)
 		}
-		if err := svc.DisableTwoFactor(ctx, dora, "wrong password"); !errors.Is(err, auth.ErrInvalidCredentials) {
+		if err := svc.DisableTwoFactor(ctx, dora, "wrong password", fresh[1]); !errors.Is(err, auth.ErrInvalidCredentials) || errors.Is(err, auth.ErrWrongCode) {
 			t.Errorf("off, wrong password: %v", err)
 		}
-		if err := svc.DisableTwoFactor(ctx, dora, password); err != nil {
+		if err := svc.DisableTwoFactor(ctx, dora, password, codes[5]); !errors.Is(err, auth.ErrWrongCode) {
+			t.Errorf("off, an old code: %v", err)
+		}
+		if err := svc.DisableTwoFactor(ctx, dora, password, fresh[1]); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := svc.Login(ctx, "dora", password); err != nil {
@@ -198,7 +205,7 @@ func TestTwoFactor(t *testing.T) {
 		if st, err := svc.TwoFactorOf(ctx, dora); err != nil || st.On || st.RecoveryCodes != 0 {
 			t.Errorf("off: %+v, %v", st, err)
 		}
-		if _, err := svc.NewRecoveryCodes(ctx, dora, password); !errors.Is(err, auth.ErrInvalid) {
+		if _, err := svc.NewRecoveryCodes(ctx, dora, password, ""); !errors.Is(err, auth.ErrInvalid) {
 			t.Errorf("new codes while off: %v", err)
 		}
 
@@ -309,6 +316,72 @@ func TestWrongCodes(t *testing.T) {
 			if _, err := svc.LoginWithCode(ctx, "dora", password, wrong); !errors.Is(err, auth.ErrWrongCode) {
 				t.Errorf("after the right code: %v", err)
 			}
+		}
+	})
+}
+
+// With two-factor sign-in, what lets in for long takes a code too: a
+// phishing proxy gets the password and a session, not the next code.
+func TestLastingAccessTakesCode(t *testing.T) {
+	services(t, func(t *testing.T, svc *auth.Service) {
+		ctx := context.Background()
+		password, err := svc.CreateUser(ctx, "dora", "user")
+		if err != nil {
+			t.Fatal(err)
+		}
+		dora := userNamed(t, svc, "dora")
+		if _, _, err := svc.CreateAppPassword(ctx, dora, "before", password, ""); err != nil {
+			t.Errorf("an app password without two-factor sign-in: %v", err)
+		}
+		secret, err := svc.StartTwoFactor(ctx, dora, password)
+		if err != nil {
+			t.Fatal(err)
+		}
+		codes, _, err := svc.ConfirmTwoFactor(ctx, dora, codeOf(t, secret, 0))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := svc.CreateAppPassword(ctx, dora, "phone", password, ""); !errors.Is(err, auth.ErrWrongCode) {
+			t.Errorf("an app password without a code: %v", err)
+		}
+		if _, _, err := svc.BeginPasskey(ctx, dora, password, "", site); !errors.Is(err, auth.ErrWrongCode) {
+			t.Errorf("a passkey without a code: %v", err)
+		}
+		if _, _, err := svc.CreateAppPassword(ctx, dora, "phone", password, codes[0]); err != nil {
+			t.Errorf("an app password with a code: %v", err)
+		}
+		if _, _, err := svc.CreateAppPassword(ctx, dora, "phone", password, codes[0]); !errors.Is(err, auth.ErrWrongCode) {
+			t.Errorf("a code used twice: %v", err)
+		}
+		if _, _, err := svc.BeginPasskey(ctx, dora, password, codeOf(t, secret, 1), site); err != nil {
+			t.Errorf("a passkey with a code: %v", err)
+		}
+	})
+}
+
+// A setup confirmed after the password changed, as by a request under way
+// with a stolen session when an administrator gave a new one, turns
+// nothing on.
+func TestTwoFactorConfirmAfterReset(t *testing.T) {
+	services(t, func(t *testing.T, svc *auth.Service) {
+		ctx := context.Background()
+		password, err := svc.CreateUser(ctx, "dora", "user")
+		if err != nil {
+			t.Fatal(err)
+		}
+		dora := userNamed(t, svc, "dora")
+		secret, err := svc.StartTwoFactor(ctx, dora, password)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.ResetPassword(ctx, "dora"); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := svc.ConfirmTwoFactor(ctx, dora, codeOf(t, secret, 0)); !errors.Is(err, auth.ErrNotFound) {
+			t.Errorf("confirmed after a reset: %v", err)
+		}
+		if st, err := svc.TwoFactorOf(ctx, dora); err != nil || st.On {
+			t.Errorf("on after a reset: %+v, %v", st, err)
 		}
 	})
 }

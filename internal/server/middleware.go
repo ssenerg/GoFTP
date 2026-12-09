@@ -226,7 +226,8 @@ func (s *Server) logPanic(c fiber.Ctx, e any) {
 }
 
 // clientKey groups IPv6 clients by /64, since a single host usually owns
-// the whole prefix.
+// the whole prefix; the limiter of failed password checks also budgets
+// wider prefixes (see newClientLimiter).
 func clientKey(ip string) string {
 	addr, err := netip.ParseAddr(ip)
 	if err != nil {

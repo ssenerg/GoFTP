@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/gofiber/fiber/v3"
 	"go.uber.org/zap"
@@ -109,13 +110,19 @@ func (s *Server) rulesPage(c fiber.Ctx) error {
 // usersAction adds users, gives them new temporary passwords, changes their
 // roles, turns two-factor sign-in off for those who lost their app, and
 // deletes them. Superadmins cannot change their own account here,
-// so they cannot lock themselves out.
+// so they cannot lock themselves out. All but quotas take the superadmin's
+// password too (form field "password"): a stolen session alone must not
+// make a superadmin, or take another's account over.
 func (s *Server) usersAction(c fiber.Ctx) error {
 	if ok, err := s.superadmin(c); !ok {
 		return err
 	}
 	form, _, err := s.readForm(c)
 	if err != nil {
+		return err
+	}
+	// Again, as the role may have changed while the form came.
+	if ok, err := s.superadmin(c); !ok {
 		return err
 	}
 	me := userOf(c).Username
@@ -126,6 +133,30 @@ func (s *Server) usersAction(c fiber.Ctx) error {
 	}
 	ctx, cancel := dbContext(c)
 	defer cancel()
+
+	switch form["action"] {
+	case "add", "password", "two-factor-off", "role", "delete":
+		check, wait := s.checkPassword(c, me)
+		if wait > 0 {
+			retryAfter(c, wait)
+			return fail(fiber.StatusTooManyRequests, tooMany)
+		}
+		err := s.auth.CheckPasswordOf(ctx, userOf(c), form["password"])
+		switch {
+		case errors.Is(err, auth.ErrInvalidCredentials):
+			s.log.Warn("user change refused: wrong password", zap.String("ip", c.IP()), zap.String("by", me),
+				zap.String("action", form["action"]), zap.String("target", name))
+			return fail(fiber.StatusForbidden, "Your password is wrong.")
+		case errors.Is(err, auth.ErrBusy):
+			check.refund()
+			retryAfter(c, time.Second)
+			return fail(fiber.StatusServiceUnavailable, busy)
+		case err != nil:
+			check.refund()
+			return err
+		}
+		check.succeeded()
+	}
 
 	switch form["action"] {
 	case "add":
@@ -197,6 +228,9 @@ func (s *Server) rulesAction(c fiber.Ctx) error {
 	}
 	form, _, err := s.readForm(c)
 	if err != nil {
+		return err
+	}
+	if ok, err := s.superadmin(c); !ok {
 		return err
 	}
 	sub, obj, act := strings.TrimSpace(form["subject"]), strings.TrimSpace(form["path"]), form["act"]

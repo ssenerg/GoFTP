@@ -234,6 +234,15 @@ func TestFolderShares(t *testing.T) {
 		checks([]check{{finn, "/home/dora/x/a.txt", auth.ActWrite, false}})
 		svc.SetHomes("")
 		sharedWith(finn)
+
+		// A request under way when the password changed shares nothing.
+		svc.SetHomes("/home")
+		if _, err := svc.ResetPassword(ctx, "dora"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.ShareFolder(ctx, dora, "/home/dora/y", "finn", false, 0); !errors.Is(err, auth.ErrNotFound) {
+			t.Errorf("shared with the old password: %v", err)
+		}
 	})
 }
 

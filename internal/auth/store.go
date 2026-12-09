@@ -147,8 +147,10 @@ type Store interface {
 
 	// ShareFolder stores fs, or changes how and until when the folder of fs
 	// is shared with its user if it is already, and sets ID and CreatedAt;
-	// ErrTooMany if the owner has MaxFolderShares that have not expired.
-	ShareFolder(ctx context.Context, fs *FolderShare) error
+	// ErrTooMany if the owner has MaxFolderShares that have not expired,
+	// ErrNotFound if their password hash is no longer passwordHash (see
+	// SetPassword).
+	ShareFolder(ctx context.Context, fs *FolderShare, passwordHash string) error
 	// FolderShares lists the unexpired folder shares of ownerID, of
 	// everyone for 0, newest first.
 	FolderShares(ctx context.Context, ownerID int64) ([]FolderShare, error)
@@ -170,9 +172,10 @@ type Store interface {
 	// SetTwoFactorPending keeps secret for userID until a code of it comes.
 	SetTwoFactorPending(ctx context.Context, userID int64, secret []byte) error
 	// EnableTwoFactor turns two-factor sign-in on for userID with secret,
-	// if it is still pending (ErrNotFound otherwise), noting step as used,
-	// with the recovery codes of hashes; all of the user's sessions end.
-	EnableTwoFactor(ctx context.Context, userID int64, secret []byte, step int64, hashes [][]byte) error
+	// if it is still pending and their password hash is still passwordHash
+	// (ErrNotFound otherwise), noting step as used, with the recovery codes
+	// of hashes; all of the user's sessions end.
+	EnableTwoFactor(ctx context.Context, userID int64, passwordHash string, secret []byte, step int64, hashes [][]byte) error
 	// DisableTwoFactor turns it off, and deletes the recovery codes.
 	DisableTwoFactor(ctx context.Context, userID int64) error
 	// UseTwoFactorStep notes that a code of step was used, and reports
@@ -194,13 +197,16 @@ type Store interface {
 	Passkeys(ctx context.Context, userID int64) ([]Passkey, error)
 	// UsePasskey notes that the passkey id was used, now with credential.
 	UsePasskey(ctx context.Context, id int64, credential []byte) error
-	// DeletePasskey deletes userID's passkey id (ErrNotFound if none).
+	// DeletePasskey deletes userID's passkey id (ErrNotFound if none), and
+	// ends the sessions it signed in.
 	DeletePasskey(ctx context.Context, userID, id int64) error
 
 	// CreateSession starts a session for u, used from from, unless u was
-	// deleted or changed password since it was read (ErrNotFound). It may
-	// drop the user's oldest sessions to bound their number.
-	CreateSession(ctx context.Context, tokenHash []byte, u *User, expires time.Time, from Client) error
+	// deleted or changed password since it was read (ErrNotFound). A session
+	// that the passkey passkeyID (unless 0) signed in ends with it
+	// (ErrNotFound if it is gone already). It may drop the user's oldest
+	// sessions to bound their number.
+	CreateSession(ctx context.Context, tokenHash []byte, u *User, expires time.Time, from Client, passkeyID int64) error
 	// SessionUser returns the user of an unexpired session, and notes that
 	// it was used now from from; at most once a minute.
 	SessionUser(ctx context.Context, tokenHash []byte, from Client) (*User, error)
@@ -240,9 +246,10 @@ type Store interface {
 	DeleteExpiredSessions(ctx context.Context) error
 
 	// CreateShare stores sh and sets its ID and CreatedAt, unless its
-	// creator was deleted (ErrNotFound) or has MaxShares unexpired links
+	// creator was deleted or their password hash is no longer passwordHash
+	// (ErrNotFound, see SetPassword), or they have MaxShares unexpired links
 	// already (ErrTooMany).
-	CreateShare(ctx context.Context, tokenHash []byte, sh *Share) error
+	CreateShare(ctx context.Context, tokenHash []byte, sh *Share, passwordHash string) error
 	// ShareByToken returns an unexpired share link.
 	ShareByToken(ctx context.Context, tokenHash []byte) (*Share, error)
 	// ShareByID returns the unexpired share link id.
