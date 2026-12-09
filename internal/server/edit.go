@@ -112,7 +112,7 @@ func (s *Server) saveText(c fiber.Ctx, urlPath string) error {
 		return fail(err)
 	}
 	defer dir.Close()
-	create, replace, err := s.uploadRightsAt(c, urlPath, path.Join(realDir, name))
+	create, replace, err := s.uploadRightsAt(c, urlPath, s.realEntry(dir, realDir, name))
 	if err != nil {
 		return err
 	} else if !replace {

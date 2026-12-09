@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -20,8 +21,10 @@ import (
 // as name.zip: everything in it that allow lets the visitor open, the way
 // listings show it, or of that only the entries picked with ?pick=NAME.
 // Dotfiles, entries other tools are writing and folders that symlinks lead
-// back into are left out. Files are stored as they are: a zip is for taking
-// a folder along, and large files rarely compress.
+// back into are left out. Like copies, a zip stops at maxCopyEntries
+// entries or folders maxCopyDepth deep, with a note at its end. Files are
+// stored as they are: a zip is for taking a folder along, and large files
+// rarely compress.
 func (s *Server) serveZip(c fiber.Ctx, urlPath, realPath, name string, allow allowFunc) error {
 	var picked map[string]bool
 	if picks := c.Request().URI().QueryArgs().PeekMulti("pick"); len(picks) > 0 {
@@ -44,7 +47,11 @@ func (s *Server) serveZip(c fiber.Ctx, urlPath, realPath, name string, allow all
 		if picked != nil {
 			items = slices.DeleteFunc(items, func(it listItem) bool { return !picked[it.Name] })
 		}
-		if err := s.zipItems(zw, items, "", allow, []string{realPath}); err != nil {
+		err = s.zipItems(zw, items, "", allow, []string{realPath}, new(int))
+		if errors.Is(err, errTooMuch) {
+			err = zipCut(zw)
+		}
+		if err != nil {
 			return err
 		}
 		return zw.Close()
@@ -60,10 +67,27 @@ func zipName(urlPath string) string {
 	return path.Base(urlPath)
 }
 
+// zipCutName names the note that ends a zip that stopped short.
+const zipCutName = "ZIP INCOMPLETE.txt"
+
+// zipCut ends a zip that stopped short with a note that says so.
+func zipCut(zw *zip.Writer) error {
+	w, err := zw.Create(zipCutName)
+	if err == nil {
+		_, err = io.WriteString(w, "This zip stops at "+strconv.Itoa(maxCopyEntries)+" entries or "+strconv.Itoa(maxCopyDepth)+
+			" folders deep, so some of what was asked for is not in it. Download the folders in it one by one.\n")
+	}
+	return err
+}
+
 // zipFolder adds what the folder at urlPath (really at realPath) holds to
 // zw under prefix, and what the folders in it hold in turn. ancestors are
-// the real paths of the folders being added.
-func (s *Server) zipFolder(zw *zip.Writer, urlPath, realPath, prefix string, allow allowFunc, ancestors []string) error {
+// the real paths of the folders being added; total counts the entries met,
+// against maxCopyEntries.
+func (s *Server) zipFolder(zw *zip.Writer, urlPath, realPath, prefix string, allow allowFunc, ancestors []string, total *int) error {
+	if len(ancestors) > maxCopyDepth {
+		return errTooMuch
+	}
 	items, err := s.readable(urlPath, realPath, allow)
 	if errors.Is(err, errChanged) {
 		return nil
@@ -71,12 +95,15 @@ func (s *Server) zipFolder(zw *zip.Writer, urlPath, realPath, prefix string, all
 	if err != nil {
 		return err
 	}
-	return s.zipItems(zw, items, prefix, allow, ancestors)
+	return s.zipItems(zw, items, prefix, allow, ancestors, total)
 }
 
 // zipItems adds items, entries of one folder, to zw under prefix, and what
 // the folders among them hold.
-func (s *Server) zipItems(zw *zip.Writer, items []listItem, prefix string, allow allowFunc, ancestors []string) error {
+func (s *Server) zipItems(zw *zip.Writer, items []listItem, prefix string, allow allowFunc, ancestors []string, total *int) error {
+	if *total += len(items); *total > maxCopyEntries {
+		return errTooMuch
+	}
 	for _, item := range items {
 		hdr := &zip.FileHeader{Name: prefix + item.Name, Modified: item.mod}
 		if !item.IsDir {
@@ -92,7 +119,7 @@ func (s *Server) zipItems(zw *zip.Writer, items []listItem, prefix string, allow
 		if _, err := zw.CreateHeader(hdr); err != nil {
 			return err
 		}
-		if err := s.zipFolder(zw, item.Path, item.real, hdr.Name, allow, append(ancestors, item.real)); err != nil {
+		if err := s.zipFolder(zw, item.Path, item.real, hdr.Name, allow, append(ancestors, item.real), total); err != nil {
 			return err
 		}
 	}

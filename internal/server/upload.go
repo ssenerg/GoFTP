@@ -126,7 +126,7 @@ func (s *Server) saveFile(c fiber.Ctx, urlPath string, length int64, mtime time.
 		return false, err
 	}
 	defer dir.Close()
-	if create, mayReplace, err = s.uploadRightsAt(c, urlPath, path.Join(realDir, name)); err != nil {
+	if create, mayReplace, err = s.uploadRightsAt(c, urlPath, s.realEntry(dir, realDir, name)); err != nil {
 		return false, err
 	} else if !create && !mayReplace {
 		return false, s.deny(c)
@@ -270,7 +270,7 @@ func (s *Server) postForm(c fiber.Ctx) error {
 			if !validName(name) {
 				return s.formError(c, stored, fiber.ErrBadRequest)
 			}
-			create, mayReplace, err := s.uploadRightsAt(c, path.Join(urlPath, name), path.Join(realDir, name))
+			create, mayReplace, err := s.uploadRightsAt(c, path.Join(urlPath, name), s.realEntry(dir, realDir, name))
 			if err != nil {
 				return s.formError(c, stored, err)
 			}
@@ -431,17 +431,27 @@ func (s *Server) uploadDir(urlPath string) (*os.Root, string, error) {
 	if err != nil {
 		return nil, "", s.openError(err)
 	}
-	f, err := dir.Open(".")
-	if err == nil {
-		real, visible := s.resolve(name, f)
-		_ = f.Close()
-		if visible {
-			return dir, real, nil
-		}
-		err = fiber.ErrNotFound
+	real, err := s.dirNow(dir, name)
+	if err != nil {
+		_ = dir.Close()
+		return nil, "", err
 	}
-	_ = dir.Close()
-	return nil, "", err
+	return dir, real, nil
+}
+
+// dirNow returns the URL path where the folder dir, opened as name
+// (relative to the root), really lives now, if it may be shown (see
+// resolve).
+func (s *Server) dirNow(dir *os.Root, name string) (string, error) {
+	f, err := dir.Open(".")
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if real, visible := s.resolve(name, f); visible {
+		return real, nil
+	}
+	return "", fiber.ErrNotFound
 }
 
 var errExists = errors.New("file exists")

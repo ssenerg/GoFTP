@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 	"net/url"
 	"path/filepath"
@@ -180,5 +181,25 @@ func TestHomeQuotaFolders(t *testing.T) {
 	}
 	if exists(filepath.Join(f.dir, "home", "dora", "b", "a")) || len(leftovers(filepath.Join(f.dir, "home", "dora", "b"))) != 0 {
 		t.Error("copied anyway")
+	}
+}
+
+// A move into a home takes its room before it is made, so that moves at the
+// same time cannot all fit.
+func TestHomeRoomTaken(t *testing.T) {
+	ta := newTestAuth(t)
+	f := newFixtureWith(t, ta, withHomes, func(cfg *config.Config) { cfg.Homes.Quota = 10 })
+	dora := f.signedIn(ta.addUser(t, "dora", "user"))
+	dora.do(t, "GET", "/home/dora/")
+	if err := f.srv.takeRoom("dora", 6); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.srv.takeRoom("dora", 6); !errors.Is(err, errQuota) {
+		t.Errorf("both fit: %v", err)
+	}
+	// Room taken for a move that failed is given back.
+	f.srv.unuse("dora", 6)
+	if err := f.srv.homeRoom("dora", 10); err != nil {
+		t.Errorf("not given back: %v", err)
 	}
 }

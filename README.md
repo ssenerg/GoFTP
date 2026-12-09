@@ -207,8 +207,11 @@ no limit, `default` for `homes.quota`). What its user deleted from it
 counts too while it is in the trash, so deleting makes room once the trash
 is emptied, and each folder counts 4 KiB, as it takes that much of most
 disks. Uploads, new folders, copies and moves that would go past it, also
-through upload links into the home, get `507 Insufficient Storage`. **My files**
-shows how much the home holds, with a bar when it has a quota.
+through upload links into the home, get `507 Insufficient Storage`. An
+upload that replaces a file may use that file's room only for the data
+that completes it: what a resumable upload sent before has to fit beside
+the file it replaces. **My files** shows how much the home holds, with a
+bar when it has a quota.
 
 Deleting a user moves their home to the trash, and removes the rules for
 paths in it. Superadmins see it there, but not what is in it: they may
@@ -357,9 +360,11 @@ curl -X PATCH -H "$auth" -H "Tus-Resumable: 1.0.0" -H "Upload-Offset: $off" \
 What arrives is kept even when the connection drops, in a hidden
 `.goftp-*.upload` file next to the file it becomes, which is checked like
 any other upload when it starts and stored like one once complete. Only
-whoever started an upload can continue it. An upload nothing arrives for
-is removed after `upload.resume_window` (24 hours by default); `DELETE`
-on its URL cancels it at once.
+whoever started an upload can continue it, and one through an upload link
+only while the link works, from where it may be used. An upload nothing
+arrives for (a `PATCH` without data does not count) is removed after
+`upload.resume_window` (24 hours by default); `DELETE` on its URL cancels
+it at once.
 
 ## Downloading folders
 
@@ -367,7 +372,9 @@ on its URL cancels it at once.
 read, as one zip (`curl -OJ -H "Authorization: Bearer $TOKEN"
 "https://host/dir/?zip"`). Tick entries to zip only those (`?zip&pick=a.txt&pick=photos`).
 The zip is streamed as it is made, and files are stored without
-compression: most large files do not compress anyway.
+compression: most large files do not compress anyway. Like copies, a zip
+stops at 100,000 entries or 64 folders deep, and then ends with a note,
+`ZIP INCOMPLETE.txt`: download the folders in it one by one.
 
 ## Previews
 
@@ -433,9 +440,12 @@ Deleting a folder deletes everything in it, and moving or renaming one
 moves everything in it. Both are refused while something in it is being
 uploaded, when the visitor may not delete (and, to move it, read) all of
 it, and when another disk is mounted inside: what is in a folder gets new
-paths, where other rules may apply. Copies hold what the visitor may read,
-as a zip would, and are refused before they start if the visitor may not
-create all of it where it goes. Nothing replaces an existing entry.
+paths, where other rules may apply. Moving or renaming one is also
+refused while a resumable upload into it can still go on, until it is
+stored, cancelled or expires; deleting it ends such uploads. Copies hold
+what the visitor may read, as a zip would, and are refused before they
+start if the visitor may not create all of it where it goes. Nothing
+replaces an existing entry.
 Scripts:
 
 ```sh
@@ -671,13 +681,20 @@ Wrong app passwords count against the client's sign-in budget
   give them a short life, a password, a limit of files or of size. Into a
   home, they stop at its quota.
 - Rules compare paths as spelled. On a file system that finds names in
-  other spellings too (ignoring case or Unicode normalization), goftp
-  compares them as that file system does where the kernel tells how names
-  are stored, as on macOS, and otherwise refuses to serve the folder (FAT,
-  NTFS on Windows, case-insensitive ZFS or ext4 folders): serve a folder
-  on a case-sensitive file system there.
-- Copies stop at 100,000 entries or 64 folders deep, as symlinks can make
-  a folder hold far more than the disk does.
+  other spellings too (ignoring case, fully, as "ſ" for "s" or "ß" for
+  "ss", or Unicode normalization), goftp compares them as that file
+  system does, and checks rules against names as they are stored, where
+  the kernel tells that, as on macOS; otherwise it refuses to serve the
+  folder (FAT, NTFS on Windows, case-insensitive ZFS or ext4 folders):
+  serve a folder on a case-sensitive file system there. Inside the
+  served folder, what is on a FAT, exFAT, NTFS, SMB, HFS+ or ISO 9660
+  disk mounted there, or in an ext4 folder that ignores case (`chattr
+  +F`), or on macOS on a disk that ignores case where the served folder
+  does not, is not served, and the log says so. A case-insensitive ZFS
+  dataset mounted inside, or a folder moved into one that ignores case,
+  is not noticed: do not mount or make those there.
+- Copies and zips stop at 100,000 entries or 64 folders deep, as symlinks
+  can make a folder hold far more than the disk does.
 
 ## Troubleshooting
 

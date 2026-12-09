@@ -21,7 +21,9 @@ import (
 // waits in the trash: deleting makes room only once the trash is emptied.
 // What a home holds is counted by walking it, at most once every usageAge
 // unless something left it meanwhile; what is written in between is added
-// as it arrives.
+// as it arrives. What waits in the trash is counted by walking the trash
+// once, and then as it is deleted, restored and removed for good (see
+// trashChange), until the trash is next emptied of old entries.
 const usageAge = time.Minute
 
 // errQuota stops a write that would take a home past its quota. Like a full
@@ -34,6 +36,7 @@ type homeUse struct {
 	quota   int64 // 0 for no limit
 	used    int64 // in the home and in the trash, as counted, plus what was written since
 	trashed int64 // of used, in the trash
+	trashOf int64 // the user whose deleted entries trashed counts; 0 until counted
 	counted time.Time
 }
 
@@ -64,7 +67,7 @@ func (s *Server) countHome(name string, u *homeUse) error {
 	case err != nil:
 		return err
 	}
-	u.quota, u.used, u.trashed = int64(s.cfg.Homes.Quota), 0, 0
+	u.quota, u.used = int64(s.cfg.Homes.Quota), 0
 	if user != nil && user.HomeQuota != nil {
 		u.quota = *user.HomeQuota
 	}
@@ -72,10 +75,13 @@ func (s *Server) countHome(name string, u *homeUse) error {
 		u.used = treeBytes(dir)
 		_ = dir.Close()
 	}
-	if user != nil {
-		u.trashed = s.trashedBytes(name, user.ID)
-		u.used += u.trashed
+	switch {
+	case user == nil:
+		u.trashed, u.trashOf = 0, 0
+	case u.trashOf != user.ID:
+		u.trashed, u.trashOf = s.trashedBytes(name, user.ID), user.ID
 	}
+	u.used += u.trashed
 	u.counted = time.Now()
 	return nil
 }
@@ -178,15 +184,12 @@ func (s *Server) homeRoom(name string, n int64) error {
 	return nil
 }
 
-// folderRoom checks, before a folder is made in dir, that the disk is not
-// down to upload.min_free, and that the folder fits in the home dir is in,
-// if any, where it then counts as held.
-func (s *Server) folderRoom(dir *os.Root) error {
-	if !s.roomFor(dir, folderBytes) {
-		return errLowSpace
-	}
-	name := s.homeAt(dir)
-	if name == "" {
+// takeRoom is homeRoom for n bytes that arrive otherwise than through
+// writeGuard, such as by a move: they count as held from now on, so that
+// what arrives at the same time has to fit beside them. unuse gives them
+// back if they do not arrive.
+func (s *Server) takeRoom(name string, n int64) error {
+	if name == "" || s.cfg.Homes.Path == "" {
 		return nil
 	}
 	u, err := s.homeUse(name)
@@ -194,11 +197,21 @@ func (s *Server) folderRoom(dir *os.Root) error {
 		return err
 	}
 	defer u.mu.Unlock()
-	if u.quota > 0 && u.used+folderBytes > u.quota {
+	if u.quota > 0 && u.used+n > u.quota {
 		return errQuota
 	}
-	u.used += folderBytes
+	u.used += max(n, 0)
 	return nil
+}
+
+// folderRoom checks, before a folder is made in dir, that the disk is not
+// down to upload.min_free, and that the folder fits in the home dir is in,
+// if any, where it then counts as held.
+func (s *Server) folderRoom(dir *os.Root) error {
+	if !s.roomFor(dir, folderBytes) {
+		return errLowSpace
+	}
+	return s.takeRoom(s.homeAt(dir), folderBytes)
 }
 
 // homeAt returns the name of the home that the folder dir is in, if any.
@@ -325,10 +338,46 @@ func (s *Server) unuse(name string, n int64) {
 	}
 }
 
-// recountAll has what every home holds counted again before its next write.
+// recountAll has what every home holds counted again before its next
+// write, what is in the trash too.
 func (s *Server) recountAll() {
-	s.uses.Range(func(k, _ any) bool {
-		s.recount(k.(string))
+	s.uses.Range(func(_, v any) bool {
+		u := v.(*homeUse)
+		u.mu.Lock()
+		u.counted, u.trashOf = time.Time{}, 0
+		u.mu.Unlock()
 		return true
 	})
+}
+
+// trashChange runs move, which moves the entry of note into the trash
+// (with in set) or out of it, and counts what size says the entry holds
+// there in or out of what the user it was deleted for has in the trash
+// from their home, if any: counted as it goes, the trash need not be walked
+// again (see trashedBytes). The home's count is locked meanwhile, so that
+// a count cannot see the change as well.
+func (s *Server) trashChange(note trashNote, in bool, move func() error, size func() int64) error {
+	name, ok := s.homeName(note.Path)
+	if !ok || note.Home || note.Owner <= 0 {
+		return move()
+	}
+	u, err := s.homeUse(name)
+	if err != nil {
+		return err
+	}
+	defer u.mu.Unlock()
+	var n int64
+	if !in {
+		n = -size()
+	}
+	if err := move(); err != nil {
+		return err
+	}
+	if in {
+		n = size()
+	}
+	if u.trashOf == note.Owner {
+		u.trashed = max(u.trashed+n, 0)
+	}
+	return nil
 }

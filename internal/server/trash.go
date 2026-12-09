@@ -101,7 +101,28 @@ func (s *Server) toTrash(c fiber.Ctx, dir *os.Root, name, realPath string, info 
 	if home, ok := s.homeName(realPath); ok {
 		note.Owner, _, _ = s.ownerNow(home)
 	}
-	return s.moveToTrash(dir, name, note)
+	var id string
+	err := s.trashChange(note, true, func() (err error) {
+		id, err = s.moveToTrash(dir, name, note)
+		return err
+	}, func() int64 { return s.trashBytes(id) })
+	return id, err
+}
+
+// trashBytes is what the trash entry id counts for in its home (see
+// trashedBytes).
+func (s *Server) trashBytes(id string) int64 {
+	trash, err := s.openTrash(false)
+	if err != nil {
+		return 0
+	}
+	defer trash.Close()
+	box, err := trash.OpenRoot(id)
+	if err != nil {
+		return 0
+	}
+	defer box.Close()
+	return treeBytes(box)
 }
 
 // moveToTrash moves the entry name of dir to the trash with note, and
@@ -393,7 +414,8 @@ func (s *Server) restore(c fiber.Ctx, id string) (string, error) {
 			return "", err
 		}
 	}
-	if err := moveNoReplace(box, name, dir, name, info); errors.Is(err, errExists) && home {
+	err = s.trashChange(note, false, func() error { return moveNoReplace(box, name, dir, name, info) }, func() int64 { return treeBytes(box) })
+	if errors.Is(err, errExists) && home {
 		return "", explain(fiber.ErrConflict, name+" has a home with files in it already, so the old one stays in the trash.")
 	} else if errors.Is(err, errExists) {
 		return "", explain(fiber.ErrConflict, "Something named "+name+" is there now: rename or delete it first.")
@@ -407,6 +429,8 @@ func (s *Server) restore(c fiber.Ctx, id string) (string, error) {
 		}
 		s.homesChecked.Delete(owner.ID)
 		s.reownTrash(trash, note, owner.ID)
+		// What is in the trash is someone else's now.
+		s.recountAll()
 	}
 	_ = trash.RemoveAll(id)
 	s.log.Info("restore", zap.String("ip", c.IP()), zap.String("user", visitor(c)), zap.String("path", note.Path),
@@ -452,7 +476,7 @@ func (s *Server) purge(c fiber.Ctx, id string) error {
 		}
 		// Claimed under the lock, so that it cannot be restored while it
 		// is removed.
-		return trash.Rename(id, goneMark+id)
+		return s.trashChange(note, false, func() error { return trash.Rename(id, goneMark+id) }, func() int64 { return treeBytes(box) })
 	}()
 	s.trashMu.Unlock()
 	if err != nil {
@@ -610,9 +634,8 @@ func (s *Server) expireTrash(cutoff time.Time) int {
 			}
 		}
 	}
-	if removed > 0 {
-		s.recountAll()
-	}
+	// Every time, for what other servers sharing the folder changed there.
+	s.recountAll()
 	return removed
 }
 
