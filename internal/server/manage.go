@@ -204,10 +204,10 @@ func (s *Server) remove(c fiber.Ctx, dirPath, name string, permanent bool) (stri
 		return "", err
 	}
 
-	target := path.Join(dirPath, name)
+	target, real := path.Join(dirPath, name), s.realEntry(dir, realDir, name)
 	contents := 0
 	if info.IsDir() {
-		contents, err = s.checkTree(c, dir, name, target, path.Join(realDir, name), auth.ActDelete)
+		contents, err = s.checkTree(c, dir, name, target, real, auth.ActDelete)
 		if err = s.treeError(err, "delete"); err != nil {
 			return "", err
 		}
@@ -215,7 +215,7 @@ func (s *Server) remove(c fiber.Ctx, dirPath, name string, permanent bool) (stri
 	id := ""
 	switch {
 	case s.cfg.Trash.Keep > 0 && !permanent:
-		id, err = s.toTrash(c, dir, name, path.Join(realDir, name), info)
+		id, err = s.toTrash(c, dir, name, real, info)
 		if errors.Is(err, errOtherDisk) {
 			return "", explain(fiber.ErrConflict, "It is on another disk than the trash, so it can only be deleted for good.")
 		}
@@ -229,8 +229,8 @@ func (s *Server) remove(c fiber.Ctx, dirPath, name string, permanent bool) (stri
 	}
 	syncDir(dir)
 	// What its home holds moved to the trash, or left.
-	s.homeChanged(path.Join(realDir, name))
-	s.sharesMoved(path.Join(realDir, name), "", info.IsDir())
+	s.homeChanged(real)
+	s.sharesMoved(real, "", info.IsDir())
 	s.log.Info("delete", zap.String("ip", c.IP()), zap.String("user", visitor(c)), zap.String("path", target),
 		zap.Bool("folder", info.IsDir()), zap.Int("contents", contents), zap.Bool("trash", id != ""))
 	return id, nil
@@ -255,8 +255,9 @@ func (s *Server) treeError(err error, verb string) error {
 
 // checkTree checks the folder name of dir before it is deleted, or moved,
 // with everything in it: the visitor needs the rights acts on every entry
-// (at its real path as well), nothing in it may be being written, and no
-// other file system may be mounted in it. It returns the number of entries.
+// (at its real path as well), nothing in it may be being written (or, to
+// move it, have a resumable upload that may go on), and no other file
+// system may be mounted in it. It returns the number of entries.
 func (s *Server) checkTree(c fiber.Ctx, dir *os.Root, name, target, realTarget string, acts ...string) (int, error) {
 	return s.checkTreeTo(c, dir, name, target, realTarget, nil, acts...)
 }
@@ -297,6 +298,12 @@ func (s *Server) checkTreeTo(c fiber.Ctx, dir *os.Root, name, target, realTarget
 				return errBusy
 			}
 		}
+		// A resumable upload goes on into its folder by the folder's path:
+		// that may not move until the upload is stored, cancelled or
+		// expired. Deleting the folder ends it instead.
+		if to != nil && validPartial(d.Name()) && d.Type().IsRegular() && time.Since(info.ModTime()) < s.cfg.Upload.ResumeWindow {
+			return errBusy
+		}
 		for _, act := range acts {
 			if ok, err := s.mayAt(c, act, path.Join(target, p), path.Join(realTarget, p), d.IsDir()); err != nil {
 				return err
@@ -329,8 +336,8 @@ func (s *Server) rename(c fiber.Ctx, dirPath, from, to string) error {
 		return err
 	}
 	defer dir.Close()
-	src, dst := path.Join(dirPath, from), path.Join(dirPath, to)
-	if ok, err := s.mayAt(c, auth.ActRead, src, path.Join(realDir, from), info.IsDir()); err != nil {
+	src, dst, real := path.Join(dirPath, from), path.Join(dirPath, to), s.realEntry(dir, realDir, from)
+	if ok, err := s.mayAt(c, auth.ActRead, src, real, info.IsDir()); err != nil {
 		return err
 	} else if !ok {
 		return fiber.ErrNotFound
@@ -362,7 +369,7 @@ func (s *Server) rename(c fiber.Ctx, dirPath, from, to string) error {
 		// it may only move if all of it could be read and deleted here,
 		// and created there.
 		if info.IsDir() {
-			_, err := s.checkTreeTo(c, dir, from, src, path.Join(realDir, from), &treeDest{dst, path.Join(realDir, to)},
+			_, err := s.checkTreeTo(c, dir, from, src, real, &treeDest{dst, path.Join(realDir, to)},
 				auth.ActRead, auth.ActDelete)
 			if err := s.treeError(err, "rename"); err != nil {
 				return err
@@ -374,7 +381,7 @@ func (s *Server) rename(c fiber.Ctx, dirPath, from, to string) error {
 			return s.openError(err)
 		}
 		syncDir(dir)
-		s.sharesMoved(path.Join(realDir, from), path.Join(realDir, to), info.IsDir())
+		s.sharesMoved(real, path.Join(realDir, to), info.IsDir())
 		s.log.Info("rename", zap.String("ip", c.IP()), zap.String("user", visitor(c)), zap.String("path", src), zap.String("to", dst))
 	}
 	return s.done(c, dirPath, fiber.StatusCreated, escapePath(object(dst, info.IsDir())), "renamed="+url.QueryEscape(to))
@@ -447,7 +454,7 @@ func (s *Server) entry(c fiber.Ctx, dirPath, name, act string) (*os.Root, string
 		// Denials look like missing entries from here on, as for
 		// downloads.
 		var ok bool
-		if ok, err = s.mayAt(c, act, target, path.Join(realDir, name), info.IsDir()); err == nil && !ok {
+		if ok, err = s.mayAt(c, act, target, s.realEntry(dir, realDir, name), info.IsDir()); err == nil && !ok {
 			err = fiber.ErrNotFound
 		}
 	}

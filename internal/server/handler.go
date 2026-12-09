@@ -133,23 +133,28 @@ func rootName(urlPath string) string {
 // resolve returns the URL path where name (relative to the root) really
 // lives, following symlinks, and whether it may be shown at all: entries
 // in dot-directories may not, nor entries that another tool is writing in
-// place, along with everything below them. os.Root already guarantees
-// containment. For an opened file f, the file's own path is used where the
-// OS exposes it, which cannot race with symlink swaps.
+// place, along with everything below them, nor entries on a file system
+// that finds names in other spellings than rules can follow (see
+// spelledOtherwise). os.Root already guarantees containment. For an opened
+// file f, the file's own path is used where the OS exposes it, which
+// cannot race with symlink swaps.
 func (s *Server) resolve(name string, f *os.File) (string, bool) {
-	real, ok := "", false
-	if f == nil && pathByOpening {
-		if f, err := s.root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
-			real, ok = fdPath(f)
-			_ = f.Close()
-		}
-		if !ok {
+	opened := f == nil && pathByOpening
+	if opened {
+		var err error
+		if f, err = s.root.OpenFile(name, os.O_RDONLY|syscall.O_NONBLOCK, 0); err != nil {
 			return "", false
 		}
-	} else if f != nil {
+		defer f.Close()
+	}
+	real, ok := "", false
+	if f != nil {
 		real, ok = fdPath(f)
 	}
 	if !ok {
+		if opened {
+			return "", false
+		}
 		var err error
 		if real, err = filepath.EvalSymlinks(filepath.Join(s.rootPath, filepath.FromSlash(name))); err != nil {
 			return "", false
@@ -163,7 +168,7 @@ func (s *Server) resolve(name string, f *os.File) (string, bool) {
 	switch {
 	case rel == ".":
 		return "/", true
-	case hidden(rel), s.lockedPath(rel):
+	case hidden(rel), s.lockedPath(rel), f != nil && s.spelledOtherwise(rel, f):
 		return "", false
 	}
 	return "/" + rel, true

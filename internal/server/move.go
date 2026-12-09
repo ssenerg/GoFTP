@@ -72,7 +72,7 @@ func (s *Server) moveEntry(c fiber.Ctx, dirPath, name, dest, newName string, rep
 		return "", err
 	}
 	defer dir.Close()
-	src, realSrc := path.Join(dirPath, name), path.Join(realDir, name)
+	src, realSrc := path.Join(dirPath, name), s.realEntry(dir, realDir, name)
 	if ok, err := s.mayAt(c, auth.ActRead, src, realSrc, info.IsDir()); err != nil {
 		return "", err
 	} else if !ok {
@@ -93,7 +93,7 @@ func (s *Server) moveEntry(c fiber.Ctx, dirPath, name, dest, newName string, rep
 	case respell:
 		replace = false
 	case replace:
-		if ok, err := s.mayAt(c, auth.ActOverwrite, dst, path.Join(realTo, newName), false); err != nil {
+		if ok, err := s.mayAt(c, auth.ActOverwrite, dst, s.realEntry(to, realTo, newName), false); err != nil {
 			return "", err
 		} else if !ok {
 			return "", s.deny(c)
@@ -142,11 +142,14 @@ func (s *Server) moveEntry(c fiber.Ctx, dirPath, name, dest, newName string, rep
 			return "", err
 		}
 	}
-	// Moving into a home takes room there, less what it replaces.
+	// Moving into a home takes room there, less what it replaces, from
+	// before the move on: moves at the same time have to fit beside it.
 	fromHome, _ := s.homeName(realSrc)
 	toHome, _ := s.homeName(path.Join(realTo, newName))
+	taken := int64(0)
 	if toHome != "" && toHome != fromHome {
-		if err := s.homeRoom(toHome, entryBytes(dir, name, info)-freed); err != nil {
+		taken = entryBytes(dir, name, info) - freed
+		if err := s.takeRoom(toHome, taken); err != nil {
 			return "", s.uploadError(nil, err)
 		}
 	}
@@ -157,6 +160,9 @@ func (s *Server) moveEntry(c fiber.Ctx, dirPath, name, dest, newName string, rep
 		err = renameBetween(dir, name, to, newName)
 	default:
 		err = moveNoReplace(dir, name, to, newName, info)
+	}
+	if err != nil {
+		s.unuse(toHome, taken)
 	}
 	switch {
 	case errors.Is(err, errExists):
@@ -214,7 +220,7 @@ func (s *Server) copyEntry(c fiber.Ctx, dirPath, name, dest, newName string, rep
 	}
 	defer to.Close()
 	if replace {
-		if ok, err := mayBoth(allow, auth.ActOverwrite, dst, path.Join(realTo, newName), false); err != nil {
+		if ok, err := mayBoth(allow, auth.ActOverwrite, dst, s.realEntry(to, realTo, newName), false); err != nil {
 			return "", err
 		} else if !ok || info.IsDir() {
 			return "", s.deny(c)

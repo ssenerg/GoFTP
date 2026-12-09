@@ -4,10 +4,13 @@ import (
 	"crypto/rand"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"unicode"
 
+	"go.uber.org/zap"
+	"golang.org/x/text/cases"
 	"golang.org/x/text/unicode/norm"
 )
 
@@ -36,14 +39,20 @@ func (s *Server) checkNames() (func(string) string, error) {
 	}
 	switch {
 	case caseless && normless:
-		return func(p string) string { return strings.ToLower(norm.NFC.String(p)) }, nil
+		// Decomposed first, as Unicode's canonical caseless match does.
+		return func(p string) string { return norm.NFC.String(caseFold.String(norm.NFD.String(p))) }, nil
 	case caseless:
-		return strings.ToLower, nil
+		return caseFold.String, nil
 	case normless:
 		return norm.NFC.String, nil
 	}
 	return nil, nil
 }
+
+// caseFold folds case fully, as file systems that ignore it find names:
+// "ſ" is "s", "ß" is "ss" and "ﬆ" is "st" there, which strings.ToLower
+// leaves as they are.
+var caseFold = cases.Fold()
 
 // judgeNames is checkNames for a folder goftp may not write to, judged by
 // what is in it.
@@ -95,6 +104,20 @@ func (s *Server) storedSpelling(name, stored string) bool {
 	return ok && filepath.Base(p) == stored
 }
 
+// spelledOtherwise reports whether the entry rel (relative to the root),
+// open as f, is on a file system that finds names in other spellings than
+// rules can follow there (see checkNames), such as a FAT or SMB disk
+// mounted in the served folder, or in a folder that ignores case where the
+// served folder does not: rules would meet its paths as a request spelled
+// them, not as they are stored, so it is not served.
+func (s *Server) spelledOtherwise(rel string, f *os.File) bool {
+	if !otherSpellings(s.root, rel, f, s.fold != nil) {
+		return false
+	}
+	s.log.Warn("not served: on a file system that finds names in other spellings too", zap.String("path", "/"+rel))
+	return true
+}
+
 func (s *Server) namesError() error {
 	return fmt.Errorf("%s is on a file system that finds names in other spellings too, where rules could be got around: "+
 		"serve a folder on one that does not", s.rootPath)
@@ -112,6 +135,20 @@ func swapCase(name string) string {
 		}
 		return r
 	}, name)
+}
+
+// realEntry is the real path of the entry name of the folder dir, which
+// really lives at realDir (see resolve): where the file system finds names
+// in other spellings too, with name spelled as it is stored, as the kernel
+// tells, so that rules meet the name they were made for, whatever spelling
+// a request used. A name that is not there yet stays as it is spelled.
+func (s *Server) realEntry(dir *os.Root, realDir, name string) string {
+	if s.fold != nil {
+		if stored, ok := storedName(dir, name); ok {
+			name = stored
+		}
+	}
+	return path.Join(realDir, name)
 }
 
 // folded is p as the file system compares names: as spelled, or folded as

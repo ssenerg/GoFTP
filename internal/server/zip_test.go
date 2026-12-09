@@ -109,6 +109,31 @@ func TestZip(t *testing.T) {
 	}
 }
 
+// Zips stop where copies do, as symlinks can make a folder hold far more
+// than the disk does, with a note that says so.
+func TestZipLimits(t *testing.T) {
+	f := newFixture(t)
+	f.write(t, "wide/a.txt", "a")
+	f.write(t, "wide/b.txt", "b")
+	f.write(t, "deep/1/2/x.txt", "x")
+	defer func(n, d int) { maxCopyEntries, maxCopyDepth = n, d }(maxCopyEntries, maxCopyDepth)
+	for _, tc := range []struct {
+		dir            string
+		entries, depth int
+		want           []string
+	}{
+		{"wide", 1, 64, []string{zipCutName}},
+		{"deep", 100, 2, []string{"1/", "1/2/", zipCutName}},
+	} {
+		maxCopyEntries, maxCopyDepth = tc.entries, tc.depth
+		resp, body := f.do(t, "GET", "/"+tc.dir+"/?zip")
+		expectStatus(t, resp, http.StatusOK)
+		if names, contents := zipEntries(t, body); !slices.Equal(names, tc.want) || !strings.Contains(contents[zipCutName], "stops at") {
+			t.Errorf("%s: %v", tc.dir, names)
+		}
+	}
+}
+
 // Large files are streamed, not held in memory.
 func TestZipLargeFile(t *testing.T) {
 	f := newFixture(t)
