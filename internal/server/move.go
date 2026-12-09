@@ -169,6 +169,7 @@ func (s *Server) moveEntry(c fiber.Ctx, dirPath, name, dest, newName string, rep
 	syncDir(dir)
 	syncDir(to)
 	s.sharesMoved(realSrc, path.Join(realTo, newName), info.IsDir())
+	s.dropLocks(src, dst)
 	if toHome != fromHome {
 		s.recount(fromHome)
 		s.recount(toHome)

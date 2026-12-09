@@ -587,15 +587,23 @@ address, username and app password as a WebDAV account; Finder opens it
 with Go → Connect to Server. goftp keeps the modification times that
 apps send with uploads (`X-OC-Mtime`) or set afterwards (`PROPPATCH` of
 `getlastmodified`, or Windows' `Win32LastModifiedTime`), and reports how
-much room a home has left (RFC 4331). Limits:
+much room your home has left (RFC 4331); in folders shared with you, how
+full their owner's home is is not shown. Limits:
 
 - Names that start with a dot are not synced, as goftp hides them: exclude
   them in the app. macOS's `.DS_Store` and `._` files are taken and
   dropped.
-- Other properties than modification times are refused. Locks are
-  advisory: they keep other WebDAV clients that ask from taking the same
-  lock, and nothing else. Each user may hold 1,000; only they may refresh
-  or end theirs.
+- Other properties than modification times are refused. A `PROPFIND`
+  names up to 64 properties, each in up to 128 bytes with its namespace as
+  answers write it, and lists a folder in up to 64 MiB (some 80,000
+  entries with all their properties); a larger answer is refused (403).
+- Locks are advisory: they keep other WebDAV clients that ask from taking
+  the same lock, and nothing else. A folder is locked alone, whatever the
+  `Depth`. Each user may hold 100, one of each path; only they may refresh
+  theirs, while they may still change what it locks. Who may delete or
+  overwrite what a lock is on, and superadmins, may end it; a lock whose
+  holder may no longer change it keeps nobody out, and deleting, moving or
+  renaming it, on the site too, ends the lock.
 - A file that a PUT, MOVE or COPY replaces is gone, as on the site; a
   folder that a MOVE or COPY replaces goes to the trash, once the move or
   copy worked. `If-Match` and `If-Unmodified-Since` make changes depend on
